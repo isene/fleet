@@ -4,12 +4,13 @@
 //! for you, on which workspace, plus the inbox folders where handoffs land
 //! (laptop scrots in ~, phone items in ~/.transfer; configurable).
 //!
-//! Battery posture: a 2 s tick while open. Each tick is one stat per
-//! session file (tails are re-read only on mtime change) and one readdir
-//! per inbox folder. The X property sweep is queued and read in one
-//! round trip rather than two per window, and the /proc sweep runs every
-//! 10 s rather than every tick. Together that is 21 wakeups a second
-//! instead of 170. No daemons, nothing runs after q.
+//! Battery posture: a 2 s tick while a session works. When none does,
+//! fleet sleeps until a folder it reads changes (inotify), or 30 s pass.
+//! Each tick is one stat per session file (tails are re-read only on
+//! mtime change) and one readdir per inbox folder. The X property sweep
+//! is queued and read in one round trip rather than two per window, and
+//! the /proc sweep runs at most every 10 s. No daemons, nothing runs
+//! after q.
 
 mod config;
 mod done;
@@ -352,8 +353,16 @@ fn main() {
     let mut published = 0;
     // The popup that is open, if one is. The tick goes on under it.
     let mut over: Option<Over> = None;
+    // Wakes the loop when a folder the tick reads changes.
+    let mut watch = crust::Watch::new();
 
     loop {
+        // Drained before the tick reads, so a change made while it reads
+        // wakes the next wait.
+        if let Some(w) = watch.as_mut() {
+            w.drain();
+            watch_all(w, &cfg);
+        }
         old = old || rebuilt();
         let map = wm.as_ref().map(|w| w.refresh()).unwrap_or_default();
         let mut sess = sessions::scan(&cfg, &mut cache);
@@ -571,7 +580,18 @@ fn main() {
                         rollup_rows.is_some(), &msg_to, &msg_buf, old);
         }
 
-        let key = Input::getchr(Some(2));
+        // A working session changes from second to second, and a wake
+        // waits to be typed: look every 2 s. A quiet fleet sleeps until a
+        // watched folder changes, or 30 s pass for what no folder shows
+        // (a session that starts or ends, a window that moves).
+        let busy = watch.is_none() || wake.is_some()
+            || sess.iter().any(|s| s.state == State::Working);
+        let key = if busy {
+            Input::without_wake(|| Input::getchr(Some(2)))
+        } else {
+            Input::getchr(Some(30))
+        };
+        let key = key.filter(|k| k != "WATCH");
         if key.is_some() {
             unpaint();
         }
@@ -1152,6 +1172,26 @@ fn draw_header(cols: u16, sess: &[Session], items: &[inbox::Item], rates: &str) 
 /// sessions keep that file fresh, so fleet only stats it and re-reads
 /// on mtime change. Never fetches anything itself. The weekly numbers
 /// also go to the phone with the session list.
+/// Watch every folder the tick reads: the transcripts, the bus and relay
+/// folders, the inbox folders, the open items, ETAs and dialogs, and the
+/// bookmarks. A folder made since the last tick is added on this one.
+fn watch_all(w: &mut crust::Watch, cfg: &Config) {
+    let h = config::home();
+    let mut dirs = vec![done::ask_dir(), done::eta_dir(), open::dir(), h.join(".cc-sessions")];
+    dirs.extend(cfg.watches.iter().map(|x| x.dir.clone()));
+    for root in [h.join(".claude/projects"), h.join(".fleet/bus"), h.join(".fleet/relay")] {
+        if let Ok(it) = std::fs::read_dir(&root) {
+            dirs.extend(it.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path()));
+        }
+        dirs.push(root);
+    }
+    for d in dirs {
+        w.add(&d);
+    }
+}
+
 fn refresh_rates(cache: &mut (std::time::SystemTime, String, serde_json::Value)) {
     let path = "/tmp/claude-oauth-usage-cache.json";
     let mtime = match std::fs::metadata(path).and_then(|m| m.modified()) {
