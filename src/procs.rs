@@ -223,7 +223,10 @@ mod tests {
             false
         });
         assert!(seen);
-        assert!(!super::wakes_itself(std::process::id()));
+        // A test run from a Claude pane that wakes itself has the mark too.
+        if std::env::var_os("FLEET_SELF_WAKE").is_none() {
+            assert!(!super::wakes_itself(std::process::id()));
+        }
         let _ = marked.kill();
         let _ = marked.wait();
     }

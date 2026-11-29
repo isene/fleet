@@ -357,18 +357,25 @@ fn main() {
     let mut watch = crust::Watch::new();
     let mut inbox_cache = inbox::Cache::default();
     let mut full_at: Option<std::time::Instant> = None;
+    // The window list, read again only when it may have changed.
+    let mut map: std::collections::HashMap<u32, u32> = Default::default();
+    let mut map_pids: Vec<u32> = Vec::new();
+    let mut keyed = true;
+    // The Claude processes a thread waits on, to hear when each ends.
+    let mut heard: std::collections::HashSet<u32> = Default::default();
 
     loop {
         // The folders that changed since the last tick; only those are
         // read again. Read before the tick reads, so a change made while
-        // it reads wakes the next wait. Every 30 s, without a watch, or
-        // when the kernel lost events, every folder is read again.
+        // it reads wakes the next wait. Every 5 minutes, without a watch,
+        // or when the kernel lost events, every folder is read again.
         let changed = match watch.as_mut() {
-            Some(w) if full_at.is_some_and(|t| t.elapsed().as_secs() < 30) => w.changed(),
+            Some(w) if full_at.is_some_and(|t| t.elapsed().as_secs() < FULL_SECS) => w.changed(),
             Some(w) => { w.drain(); None }
             None => None,
         };
-        if changed.is_none() {
+        let full = changed.is_none();
+        if full {
             full_at = Some(std::time::Instant::now());
         }
         cache.changed = config::Changed(changed);
@@ -380,8 +387,17 @@ fn main() {
             }
         }
         old = old || rebuilt();
-        let map = wm.as_ref().map(|w| w.refresh()).unwrap_or_default();
         let mut sess = sessions::scan(&cfg, &mut cache);
+        // The window list costs the X server two replies per window, so it
+        // is read on a full read, after a key, or when a session came or
+        // went. Enter asks the X server again before it jumps.
+        let mut pids: Vec<u32> = sess.iter().filter_map(|s| s.pid).collect();
+        pids.sort_unstable();
+        if full || keyed || pids != map_pids {
+            map = wm.as_ref().map(|w| w.refresh()).unwrap_or_default();
+            hear_exits(&pids, &mut heard, &done::eta_dir().join(".ended"));
+            map_pids = pids;
+        }
         for s in &mut sess {
             s.ws = s.pid.and_then(|p| sessions::window_ancestor(p, &map));
         }
@@ -600,16 +616,17 @@ fn main() {
 
         // A working session changes from second to second, and a wake
         // waits to be typed: look every 2 s. A quiet fleet sleeps until a
-        // watched folder changes, or 30 s pass for what no folder shows
-        // (a session that starts or ends, a window that moves).
+        // watched folder changes, a session ends, or the clock turns the
+        // minute, when the ages and the ETAs on the screen change.
         let busy = watch.is_none() || wake.is_some()
             || sess.iter().any(|s| s.state == State::Working);
         let key = if busy {
             Input::without_wake(|| Input::getchr(Some(2)))
         } else {
-            Input::getchr(Some(30))
+            Input::getchr(Some(61 - now_secs() % 60))
         };
         let key = key.filter(|k| k != "WATCH");
+        keyed = key.is_some();
         if key.is_some() {
             unpaint();
         }
@@ -1193,6 +1210,42 @@ fn draw_header(cols: u16, sess: &[Session], items: &[inbox::Item], rates: &str) 
 /// Watch every folder the tick reads: the transcripts, the bus and relay
 /// folders, the inbox folders, the open items, ETAs and dialogs, and the
 /// bookmarks. A folder made since the last tick is added on this one.
+/// How often every folder is read again, for a change the watch missed.
+const FULL_SECS: u64 = 300;
+
+/// A thread for each Claude process sleeps until the process ends, then
+/// writes a file in a watched folder, so the list shows it off at once.
+/// It waits for the parent to reap the process, since fleet counts a
+/// process as alive while /proc has it.
+fn hear_exits(pids: &[u32], heard: &mut std::collections::HashSet<u32>, mark: &std::path::Path) {
+    heard.retain(|p| pids.contains(p));
+    for &pid in pids {
+        if !heard.insert(pid) {
+            continue;
+        }
+        let mark = mark.to_path_buf();
+        #[cfg(target_os = "linux")]
+        std::thread::spawn(move || {
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
+            if fd < 0 {
+                return;
+            }
+            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            while unsafe { libc::poll(&mut p, 1, -1) } < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {}
+            unsafe { libc::close(fd) };
+            for _ in 0..20 {
+                if !procs::alive(pid) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = std::fs::write(&mark, pid.to_string());
+        });
+    }
+}
+
 fn watch_all(w: &mut crust::Watch, cfg: &Config) {
     let h = config::home();
     let mut dirs = vec![done::ask_dir(), done::eta_dir(), open::dir(), h.join(".cc-sessions")];
@@ -1457,7 +1510,12 @@ fn enter_session(wm: Option<&WinMap>, s: &Session, pref: Option<&config::Session
             wmc.activate(xid);
         }
     }
-    match s.ws {
+    // The list's workspace may be minutes old: ask the X server now.
+    let ws = match (wm, s.pid) {
+        (Some(w), Some(pid)) => sessions::window_ancestor(pid, &w.refresh()),
+        _ => s.ws,
+    };
+    match ws {
         Some(w) if Some(w) == cur => format!("→ {} raised", s.tag),
         Some(w) => jump(wm, &s.tag, w),
         None => resurrect(wm, s, pref),
@@ -2410,6 +2468,31 @@ mod paint_tests {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_ends_is_heard_at_once() {
+        let dir = std::env::temp_dir().join(format!("fleet-exit-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mark = dir.join(".ended");
+        let mut child = std::process::Command::new("sleep").arg("0.2").spawn().unwrap();
+        let pid = child.id();
+        let mut heard = std::collections::HashSet::new();
+        hear_exits(&[pid], &mut heard, &mark);
+        hear_exits(&[pid], &mut heard, &mark);
+        assert_eq!(heard.len(), 1, "one thread per process");
+        assert!(!mark.exists(), "nothing before it ends");
+        let _ = child.wait();
+        let seen = (0..100).any(|_| mark.exists() || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            false
+        });
+        assert!(seen);
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), pid.to_string());
+        hear_exits(&[], &mut heard, &mark);
+        assert!(heard.is_empty(), "an ended process is forgotten");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_a_plain_answer_from_the_phone_counts() {

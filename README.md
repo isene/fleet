@@ -405,10 +405,13 @@ the TUI.
 ## Battery posture
 
 A 2 second tick while a session works, nothing after `q`. When no
-session works, fleet sleeps until a folder it reads changes (inotify)
-or 30 seconds pass, so a quiet fleet ticks twice a minute. A tick reads
-again only the folders inotify says changed, and all of them every 30
-seconds in case an event was lost. Transcript tails are re-read only
+session works, fleet sleeps until a folder it reads changes (inotify),
+a session ends, or the clock turns the minute (the ages and ETAs on the
+screen change then), so a quiet fleet ticks once a minute. A tick reads
+again only the folders inotify says changed, and all of them every 5
+minutes in case an event was lost. A thread per Claude process sleeps
+until that process ends. The window list is read from the X server on
+a full read, after a key, and when a session comes or goes. Transcript tails are re-read only
 when their mtime changed, and the open-items folder only after it
 changed.
 
