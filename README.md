@@ -424,8 +424,8 @@ Two costs were measured and cut, from 170 wakeups a second to 21:
   requests are queued now, and the replies read in one pass.
 - The `/proc` sweep for claude pids reads one `comm` per process on the
   machine. It runs every 10 seconds now; in between, each known pid is
-  checked with a single `stat`, so a session that ends still drops out
-  at once and one that starts appears within ten seconds (30 when no
+  checked with a single `stat`, so a session that ends drops out at the
+  next tick, and one that starts appears within ten seconds (30 when no
   session works).
 
 ## License
