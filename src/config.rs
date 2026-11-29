@@ -27,7 +27,7 @@
 //! phone items (screenshots, files) land in ~/.transfer.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Watch {
     pub label: String,
@@ -69,6 +69,47 @@ fn parse_ws(s: &str) -> Option<u32> {
     } else {
         s.parse::<u32>().ok().map(|n| n.saturating_sub(1))
     }
+}
+
+/// The folders inotify says changed since the last tick. None: read
+/// every folder again (the first tick, every 30 s, events the kernel lost).
+#[derive(Default)]
+pub struct Changed(pub Option<HashSet<PathBuf>>);
+
+impl Changed {
+    pub fn has(&self, dir: &Path) -> bool {
+        self.0.as_ref().is_none_or(|s| s.contains(dir))
+    }
+}
+
+/// What each folder held when last read. A folder is read again only
+/// after it changed.
+pub struct DirCache<T>(HashMap<PathBuf, T>);
+
+impl<T> Default for DirCache<T> {
+    fn default() -> Self {
+        DirCache(HashMap::new())
+    }
+}
+
+impl<T> DirCache<T> {
+    pub fn get(&mut self, dir: &Path, changed: &Changed, read: impl FnOnce(&Path) -> T) -> &T {
+        if changed.has(dir) || !self.0.contains_key(dir) {
+            let v = read(dir);
+            self.0.insert(dir.to_path_buf(), v);
+        }
+        &self.0[dir]
+    }
+}
+
+/// The folders in `dir`, dot folders and links to folders too.
+pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|it| it.flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir())))
+            .map(|e| e.path())
+            .collect())
+        .unwrap_or_default()
 }
 
 pub fn home() -> PathBuf {

@@ -6,11 +6,11 @@
 //!
 //! Battery posture: a 2 s tick while a session works. When none does,
 //! fleet sleeps until a folder it reads changes (inotify), or 30 s pass.
-//! Each tick is one stat per session file (tails are re-read only on
-//! mtime change) and one readdir per inbox folder. The X property sweep
-//! is queued and read in one round trip rather than two per window, and
-//! the /proc sweep runs at most every 10 s. No daemons, nothing runs
-//! after q.
+//! A tick reads again only the folders inotify says changed (all of
+//! them every 30 s), and transcript tails only on mtime change. The X
+//! property sweep is queued and read in one round trip rather than two
+//! per window, and the /proc sweep runs at most every 10 s and reads the
+//! names of new processes only. No daemons, nothing runs after q.
 
 mod config;
 mod done;
@@ -353,15 +353,31 @@ fn main() {
     let mut published = 0;
     // The popup that is open, if one is. The tick goes on under it.
     let mut over: Option<Over> = None;
-    // Wakes the loop when a folder the tick reads changes.
+    // Wakes the loop when a folder the tick reads changes, and says which.
     let mut watch = crust::Watch::new();
+    let mut inbox_cache = inbox::Cache::default();
+    let mut full_at: Option<std::time::Instant> = None;
 
     loop {
-        // Drained before the tick reads, so a change made while it reads
-        // wakes the next wait.
+        // The folders that changed since the last tick; only those are
+        // read again. Read before the tick reads, so a change made while
+        // it reads wakes the next wait. Every 30 s, without a watch, or
+        // when the kernel lost events, every folder is read again.
+        let changed = match watch.as_mut() {
+            Some(w) if full_at.is_some_and(|t| t.elapsed().as_secs() < 30) => w.changed(),
+            Some(w) => { w.drain(); None }
+            None => None,
+        };
+        if changed.is_none() {
+            full_at = Some(std::time::Instant::now());
+        }
+        cache.changed = config::Changed(changed);
+        // A new folder shows as a change in the folder above it.
         if let Some(w) = watch.as_mut() {
-            w.drain();
-            watch_all(w, &cfg);
+            let h = config::home();
+            if [".claude/projects", ".fleet/bus", ".fleet/relay"].iter().any(|r| cache.changed.has(&h.join(r))) {
+                watch_all(w, &cfg);
+            }
         }
         old = old || rebuilt();
         let map = wm.as_ref().map(|w| w.refresh()).unwrap_or_default();
@@ -392,8 +408,9 @@ fn main() {
         }
         refresh_rates(&mut rates);
         done::publish(&sess, &cfg.autowake, &rates.2, now_secs(), &mut published);
-        let items = inbox::scan(&cfg);
+        let items = inbox::scan_in(&cfg, &mut inbox_cache, &cache.changed);
         let pdir = config::home().join(".fleet/relay/phone");
+        if phone_seen.is_none() || cache.changed.has(&pdir) {
         let names: Vec<String> = std::fs::read_dir(&pdir)
             .map(|it| {
                 it.flatten()
@@ -413,7 +430,8 @@ fn main() {
                 }
             }
         }
-        let mut logs = inbox::pending();
+        }
+        let mut logs = inbox::pending_in(&mut inbox_cache, &cache.changed);
         // The phone's Allow or Deny on a permission dialog presses one key
         // in that session's window, and only while the same call still
         // waits there. The message is used up here either way, so the
@@ -1180,11 +1198,7 @@ fn watch_all(w: &mut crust::Watch, cfg: &Config) {
     let mut dirs = vec![done::ask_dir(), done::eta_dir(), open::dir(), h.join(".cc-sessions")];
     dirs.extend(cfg.watches.iter().map(|x| x.dir.clone()));
     for root in [h.join(".claude/projects"), h.join(".fleet/bus"), h.join(".fleet/relay")] {
-        if let Ok(it) = std::fs::read_dir(&root) {
-            dirs.extend(it.flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.path()));
-        }
+        dirs.extend(config::subdirs(&root));
         dirs.push(root);
     }
     for d in dirs {

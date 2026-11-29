@@ -14,6 +14,7 @@ pub struct Item {
     pub age_secs: u64,
 }
 
+#[derive(Clone)]
 pub struct LogEntry {
     pub dest: String,
     /// Sender tag, from the message's trailing `-- <tag>` line. "?" when
@@ -62,62 +63,80 @@ pub fn from_phone(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-phone.msg"))
 }
 
+/// The bus and relay folders and the inbox folders as last read, each
+/// read again only after it changed.
+#[derive(Default)]
+pub struct Cache {
+    roots: crate::config::DirCache<Vec<PathBuf>>,
+    mail: crate::config::DirCache<Vec<LogEntry>>,
+    /// By folder and pattern: two inbox lines may share a folder.
+    items: std::collections::HashMap<(PathBuf, String), Vec<(PathBuf, SystemTime)>>,
+}
+
 pub fn pending() -> Vec<LogEntry> {
-    let now = SystemTime::now();
+    pending_in(&mut Cache::default(), &Default::default())
+}
+
+pub fn pending_in(cache: &mut Cache, changed: &crate::config::Changed) -> Vec<LogEntry> {
     let mut out = Vec::new();
     for root in [crate::config::home().join(".fleet/bus"),
                  crate::config::home().join(".fleet/relay")] {
-        let dirs = match std::fs::read_dir(&root) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        for d in dirs.flatten() {
-            let dest = d.file_name().to_string_lossy().to_string();
+        let dirs = cache.roots.get(&root, changed, crate::config::subdirs).clone();
+        for d in dirs {
+            let dest = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             // Skip Syncthing's own marker dir (.stfolder) and any dotdir.
             if dest.starts_with('.') {
                 continue;
             }
-            let files = match std::fs::read_dir(d.path()) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-            for f in files.flatten() {
-                let p = f.path();
-                let name = f.file_name().to_string_lossy().to_string();
-                // The bus stores one plain file per message, any name, no
-                // extension (the receiving hook reads them all). Skip only
-                // dotfiles (.stfolder) and subdirectories.
-                if name.starts_with('.') {
-                    continue;
-                }
-                if f.file_type().map(|t| !t.is_file()).unwrap_or(true) {
-                    continue;
-                }
-                let ts = f
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or_else(|| {
-                        now.duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0)
-                    });
-                let raw = std::fs::read_to_string(&p).unwrap_or_default();
-                let from = parse_sender(&raw).unwrap_or_else(|| "?".into());
-                let text: String = raw
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(120)
-                    .collect();
-                out.push(LogEntry { dest: dest.clone(), from, text, ts, path: Some(p) });
-            }
+            out.extend(cache.mail.get(&d, changed, |d| mailbox(d, &dest)).iter().cloned());
         }
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts));
+    out
+}
+
+/// The messages in one mailbox folder.
+fn mailbox(dir: &Path, dest: &str) -> Vec<LogEntry> {
+    let now = SystemTime::now();
+    let mut out = Vec::new();
+    let files = match std::fs::read_dir(dir) {
+        Ok(f) => f,
+        Err(_) => return out,
+    };
+    for f in files.flatten() {
+        let p = f.path();
+        let name = f.file_name().to_string_lossy().to_string();
+        // The bus stores one plain file per message, any name, no
+        // extension (the receiving hook reads them all). Skip only
+        // dotfiles (.stfolder) and subdirectories.
+        if name.starts_with('.') {
+            continue;
+        }
+        if f.file_type().map(|t| !t.is_file()).unwrap_or(true) {
+            continue;
+        }
+        let ts = f
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(|| {
+                now.duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            });
+        let raw = std::fs::read_to_string(&p).unwrap_or_default();
+        let from = parse_sender(&raw).unwrap_or_else(|| "?".into());
+        let text: String = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+        out.push(LogEntry { dest: dest.to_string(), from, text, ts, path: Some(p) });
+    }
     out
 }
 
@@ -161,37 +180,25 @@ pub fn log_tail(n: usize) -> Vec<LogEntry> {
 }
 
 pub fn scan(cfg: &Config) -> Vec<Item> {
+    scan_in(cfg, &mut Cache::default(), &Default::default())
+}
+
+pub fn scan_in(cfg: &Config, cache: &mut Cache, changed: &crate::config::Changed) -> Vec<Item> {
     let now = SystemTime::now();
     let max_age = cfg.inbox_days * 86400;
     let mut out = Vec::new();
     for w in &cfg.watches {
-        let entries = match std::fs::read_dir(&w.dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') && !w.glob.starts_with('.') {
-                continue;
-            }
-            if !glob_match(&w.glob, &name) {
-                continue;
-            }
-            let md = match e.metadata() {
-                Ok(m) if m.is_file() => m,
-                _ => continue,
-            };
-            let age = md
-                .modified()
-                .ok()
-                .and_then(|m| now.duration_since(m).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(u64::MAX);
+        let key = (w.dir.clone(), w.glob.clone());
+        if changed.has(&w.dir) || !cache.items.contains_key(&key) {
+            cache.items.insert(key.clone(), matching(&w.dir, &w.glob));
+        }
+        for (path, mtime) in &cache.items[&key] {
+            let age = now.duration_since(*mtime).map(|d| d.as_secs()).unwrap_or(u64::MAX);
             if age <= max_age {
                 out.push(Item {
                     label: w.label.clone(),
-                    path: e.path(),
-                    name,
+                    path: path.clone(),
+                    name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
                     age_secs: age,
                 });
             }
@@ -201,8 +208,40 @@ pub fn scan(cfg: &Config) -> Vec<Item> {
     out
 }
 
+/// The files in `dir` whose names match `glob`, with their times. A dot
+/// file only when the pattern starts with a dot.
+fn matching(dir: &Path, glob: &str) -> Vec<(PathBuf, SystemTime)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            !(name.starts_with('.') && !glob.starts_with('.')) && glob_match(glob, &name)
+        })
+        .filter_map(|e| {
+            let md = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((e.path(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mailbox_is_read_again_only_after_it_changed() {
+        use crate::config::Changed;
+        let (_lock, home) = crate::config::test_home("mailbox-cache");
+        let bus = home.join(".fleet/bus/x");
+        std::fs::create_dir_all(&bus).unwrap();
+        std::fs::write(bus.join("a"), "one -- y").unwrap();
+        let mut cache = super::Cache::default();
+        assert_eq!(super::pending_in(&mut cache, &Changed(None)).len(), 1);
+        std::fs::write(bus.join("b"), "two -- y").unwrap();
+        // Nothing reported: the folder is not read, the old list stays.
+        assert_eq!(super::pending_in(&mut cache, &Changed(Some(Default::default()))).len(), 1);
+        assert_eq!(super::pending_in(&mut cache, &Changed(Some([bus.clone()].into()))).len(), 2);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[test]
     fn a_phone_message_is_known_by_its_name() {
         assert!(super::from_phone(std::path::Path::new("/r/ci/1761270000-phone.msg")));

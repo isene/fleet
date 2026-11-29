@@ -144,6 +144,12 @@ pub struct Cache {
     ask_at: SystemTime,
     /// List the items the user has answered too, as `--moves` does.
     pub answered: bool,
+    /// The folders that changed since the last scan; set by the loop.
+    pub changed: crate::config::Changed,
+    tags: Option<HashMap<String, String>>,
+    projects: crate::config::DirCache<Vec<PathBuf>>,
+    /// Each project folder's transcripts, with their times.
+    files: crate::config::DirCache<Vec<(PathBuf, SystemTime)>>,
 }
 
 impl Cache {
@@ -159,6 +165,10 @@ impl Cache {
             ask: HashMap::new(),
             ask_at: SystemTime::UNIX_EPOCH,
             answered: false,
+            changed: Default::default(),
+            tags: None,
+            projects: Default::default(),
+            files: Default::default(),
         }
     }
 }
@@ -171,7 +181,10 @@ const PROC_SWEEP_SECS: u64 = 10;
 pub fn scan(cfg: &Config, cache: &mut Cache) -> Vec<Session> {
     let now = SystemTime::now();
     let clock = crate::local_stamp(crate::now_secs());
-    let tags = load_tags();
+    if cache.tags.is_none() || cache.changed.has(&home().join(".cc-sessions")) {
+        cache.tags = Some(load_tags());
+    }
+    let tags = cache.tags.clone().unwrap_or_default();
     let procs = {
         let stale = now.duration_since(cache.procs_at)
             .map(|d| d.as_secs() >= PROC_SWEEP_SECS)
@@ -211,25 +224,12 @@ pub fn scan(cfg: &Config, cache: &mut Cache) -> Vec<Session> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let projects = home().join(".claude/projects");
-    let dirs = match std::fs::read_dir(&projects) {
-        Ok(d) => d,
-        Err(_) => return out,
-    };
-    for d in dirs.flatten() {
-        let files = match std::fs::read_dir(d.path()) {
-            Ok(f) => f,
-            Err(_) => continue,
-        };
-        for f in files.flatten() {
-            let path = f.path();
-            if path.extension().map(|e| e != "jsonl").unwrap_or(true) {
-                continue;
-            }
-            let md = match f.metadata() {
-                Ok(m) if m.is_file() => m,
-                _ => continue,
-            };
-            let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    // A folder is listed and its transcripts stat'ed again only after it
+    // changed; the ages below come from the times kept.
+    let dirs = cache.projects.get(&projects, &cache.changed, crate::config::subdirs).clone();
+    for d in dirs {
+        let files = cache.files.get(&d, &cache.changed, transcripts).clone();
+        for (path, mtime) in files {
             let age = whole_age(now, mtime);
             let id = path
                 .file_stem()
@@ -263,7 +263,9 @@ pub fn scan(cfg: &Config, cache: &mut Cache) -> Vec<Session> {
                 // user: sudo below it waits for the fingerprint, and a
                 // pending tool call with no child process for a while is
                 // a permission dialog. Both are YOURS.
-                let kids = pid.map(descendants).unwrap_or_default();
+                // Only a pending tool call runs commands; while Claude
+                // writes, its process tree is not walked.
+                let kids = if info.last == 't' { pid.map(descendants).unwrap_or_default() } else { Vec::new() };
                 if kids.iter().any(|c| c == "sudo") {
                     State::Yours
                 } else if kids.is_empty() && info.last == 't' && age > 10 {
@@ -360,6 +362,18 @@ pub fn scan(cfg: &Config, cache: &mut Cache) -> Vec<Session> {
     }
     order(&mut out);
     out
+}
+
+/// The transcripts in a project folder, with their times.
+fn transcripts(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+    let Ok(files) = std::fs::read_dir(dir) else { return Vec::new() };
+    files.flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|f| {
+            let md = f.metadata().ok().filter(|m| m.is_file())?;
+            Some((f.path(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+        })
+        .collect()
 }
 
 /// The list's order: by state, then the newest first. A working session
@@ -755,12 +769,24 @@ pub fn window_ancestor(pid: u32, winmap: &HashMap<u32, u32>) -> Option<u32> {
                 return Some(*ws);
             }
         }
-        cur = crate::procs::ppid(cur)?;
+        cur = parent(cur)?;
         if cur <= 1 {
             return None;
         }
     }
     None
+}
+
+/// A process's parent, read once: it stays the same while both live.
+fn parent(pid: u32) -> Option<u32> {
+    thread_local!(static KNOWN: std::cell::RefCell<HashMap<u32, Option<u32>>> = Default::default());
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() > 4096 {
+            k.clear();
+        }
+        *k.entry(pid).or_insert_with(|| crate::procs::ppid(pid))
+    })
 }
 
 /// comm names of every descendant process, all threads' children walked.

@@ -17,14 +17,26 @@ mod os {
         Path::new(&format!("/proc/{}", pid)).exists()
     }
 
-    /// Every process named claude, with its arguments. One comm read per
-    /// process on the machine; the arguments only for the claude ones.
+    /// Every process named claude, with its arguments. The name of a
+    /// process is read once, when it is new: ~400 reads become a few. Every
+    /// 60th call (10 minutes at fleet's sweep) reads them all again, for a
+    /// process that took the name claude after the first look.
     pub fn claude_pids() -> Vec<(u32, Vec<String>)> {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        static SEEN: Mutex<(u32, Option<HashMap<u32, bool>>)> = Mutex::new((0, None));
         let mut out = Vec::new();
         let Ok(dir) = std::fs::read_dir("/proc") else { return out };
+        let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (calls, seen) = &mut *guard;
+        *calls += 1;
+        let old = if *calls % 60 == 0 { HashMap::new() } else { seen.take().unwrap_or_default() };
+        let mut now = HashMap::new();
         for e in dir.flatten() {
             let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-            if comm(pid) != "claude" {
+            let claude = old.get(&pid).copied().unwrap_or_else(|| comm(pid) == "claude");
+            now.insert(pid, claude);
+            if !claude {
                 continue;
             }
             let cmd = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
@@ -34,6 +46,7 @@ mod os {
                 .collect();
             out.push((pid, args));
         }
+        *seen = Some(now);
         out
     }
 

@@ -406,10 +406,11 @@ the TUI.
 
 A 2 second tick while a session works, nothing after `q`. When no
 session works, fleet sleeps until a folder it reads changes (inotify)
-or 30 seconds pass, so a quiet fleet ticks twice a minute. Each tick is one `stat`
-per session file (transcript tails are re-read only when mtime
-changed), one `readdir` per inbox folder, and one `stat` of the
-open-items folder, whose files are read again only after it changed.
+or 30 seconds pass, so a quiet fleet ticks twice a minute. A tick reads
+again only the folders inotify says changed, and all of them every 30
+seconds in case an event was lost. Transcript tails are re-read only
+when their mtime changed, and the open-items folder only after it
+changed.
 
 One `readlink` per tick tells fleet when a newer build has replaced
 the file it runs from. The footer then reads "is old: restart".
@@ -423,7 +424,8 @@ Two costs were measured and cut, from 170 wakeups a second to 21:
   each answer, ~370 blocking round trips a tick on a busy desktop. The
   requests are queued now, and the replies read in one pass.
 - The `/proc` sweep for claude pids reads one `comm` per process on the
-  machine. It runs every 10 seconds now; in between, each known pid is
+  machine. It runs every 10 seconds and reads the name of new processes
+  only, all of them every 10 minutes; in between, each known pid is
   checked with a single `stat`, so a session that ends drops out at the
   next tick, and one that starts appears within ten seconds (30 when no
   session works).
