@@ -433,6 +433,12 @@ Two costs were measured and cut, from 170 wakeups a second to 21:
   next tick, and one that starts appears within ten seconds (30 when no
   session works).
 
+## Energy
+
+The energy badge at the top works like the label on a fridge.
+[grade](https://github.com/isene/grade#grades-measured) measured fleet while nobody used the laptop. It used under 0.1 mW, which is class A.
+The classes run from A, under 1 mW, to G, over 300 mW.
+
 ## License
 
 Public domain (Unlicense). Do what you want with it.
