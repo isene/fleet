@@ -204,7 +204,8 @@ A phone message with a line that starts with `!` runs a command on the
 laptop. The hook runs it only when the command is one of that session's
 open moves, word for word (a move such as
 "`! /tmp/deploy.sh` uploads the pages"), and hands the session its output
-and exit code. The session does not run it again. Any other command
+and exit code. The session does not run it again. Running the move answers
+its item, so the hook closes it at once, the way the phone's Drop does. Any other command
 reaches the session as a refusal. A command may take up to 9 minutes, so
 give the hook `"timeout": 600`. At a turn's end the message waits for the
 next prompt, which fleet types. Messages from local sessions are not

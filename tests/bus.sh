@@ -1,7 +1,8 @@
 #!/bin/bash
 # Sends the bus hook messages from the phone and from a local session, and
 # checks that a phone "!" line runs only when it is an open move, that the
-# hook runs it and hands over its output, and that a Stop leaves it waiting.
+# hook runs it and hands over its output, closes its item, and that a Stop
+# leaves it waiting.
 #   tests/bus.sh     prints "all cases right" or each wrong one
 H=$(cd "$(dirname "$0")/.." && pwd)/hooks/fleet-bus
 T=$(mktemp -d)
@@ -28,6 +29,10 @@ check() {
     esac
 }
 check relay "! $T/ok.sh" "pages up in $T"
+# running an item's command closes that item, through the phone's drop folder
+D="$HOME/.fleet/relay/.drop/$S.1"
+[[ -e $D && $(<"$D") == *"uploads the pages"* ]] || { echo "wrong: no drop file for item 1"; wrong=1; }
+check relay "! $T/ok.sh" 'write \"Closed: 1\"'
 check relay "!  $T/ok.sh " 'exit 0'
 check relay $'1 yes\n! '"$T/ok.sh" '- The user ran this from the phone'
 check relay "! $T/bad.sh" 'REFUSED'

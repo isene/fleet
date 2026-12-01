@@ -24,6 +24,8 @@ run commands here.
 
 A command that passes is run here, by this hook, as the user, the way
 "! cmd" runs at the laptop; the session gets its output, not the command.
+Running it answers its item, so the hook closes that item at once, through
+the drop folder the phone's Drop uses (~/.fleet/relay/.drop).
 So the user can run a script from the phone that the session itself may
 not run (a production read, say), and the session reads the result. It
 runs on the prompt only: a Stop hook has 10 seconds, so there the message
@@ -43,6 +45,7 @@ ROOTS = [os.path.expanduser("~/.fleet/bus"),
 BOOKMARKS = os.path.expanduser("~/.cc-sessions/bookmarks.json")
 LOG = os.path.expanduser("~/.fleet/log")  # delivery log; fleet shows the tail
 OPEN = os.path.expanduser("~/.fleet/open")  # open items, one file per session
+DROP = os.path.expanduser("~/.fleet/relay/.drop")  # fleet deletes the items named here
 KEEP = os.path.expanduser("~/.fleet/keep")  # turns whose answer before must stay
 RUN_LIMIT = 540  # seconds a phone command may run; settings.json gives the hook 600
 SHOWN = 8000  # characters of its output the session gets, from the end
@@ -62,19 +65,35 @@ def addrs(session_id):
 
 
 def moves(session_id):
-    """The commands in this session's open items: each `! command` span."""
+    """The commands in this session's open items, each `! command` span,
+    with the items (number, text) it is in."""
     safe = "".join(c for c in session_id if c.isascii() and (c.isalnum() or c in "-_"))
     try:
         with open(os.path.join(OPEN, safe), encoding="utf-8") as fh:
             lines = fh.read().splitlines()[1:]  # the first line is the header
     except OSError:
-        return set()
-    out = set()
+        return {}
+    out = {}
     for line in lines:
-        for span in line.split("\t", 3)[-1].split("`")[1::2]:
+        f = line.split("\t", 3)
+        for span in f[-1].split("`")[1::2]:
             if span.startswith("!"):
-                out.add(" ".join(span[1:].split()))
+                out.setdefault(" ".join(span[1:].split()), []).append((f[0], f[-1]))
     return out
+
+
+def close(session_id, items):
+    """Close the items whose command ran: fleet deletes each one named in
+    the drop folder while its number still names that text."""
+    try:
+        os.makedirs(DROP, exist_ok=True)
+        for addr in addrs(session_id):
+            safe = "".join(c for c in addr if c.isascii() and (c.isalnum() or c in "-_"))
+            for num, text in items:
+                with open(os.path.join(DROP, "{}.{}".format(safe, num)), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+    except OSError:
+        pass
 
 
 def bang(text):
@@ -108,9 +127,14 @@ def gate(text, session_id, cwd):
     cmds = [" ".join(c.split()) for c in bang(text)]
     if not cmds:
         return text
-    bad = [c for c in cmds if c not in moves(session_id)]
+    open_moves = moves(session_id)
+    bad = [c for c in cmds if c not in open_moves]
     if not bad:
-        return run(text, cwd)
+        out = run(text, cwd)
+        items = sorted({i for c in cmds for i in open_moves[c]})
+        close(session_id, items)
+        nums = ", ".join(n for n, _ in items)
+        return out + "\nThis answered item {0}, and the hook closed it: write \"Closed: {0}\" above your actions.".format(nums)
     return ("REFUSED by the fleet-bus hook: a phone message asked to run `{}`, "
             "which is not one of this session's open moves. Do not run it, "
             "and tell the user it was refused.".format(bad[0]))
