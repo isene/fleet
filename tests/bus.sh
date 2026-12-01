@@ -17,7 +17,7 @@ printf '3\tp\t\n1\t3\t1700000000\t`! %s/ok.sh` uploads the pages.\n' "$T" > "$HO
 
 wrong=0
 hook() {  # event: what the hook prints for that event
-    printf '{"session_id":"%s","hook_event_name":"%s","cwd":"%s"}' "$S" "$1" "$T" | "$H"
+    printf '{"session_id":"%s","hook_event_name":"%s","cwd":"%s","transcript_path":"%s/t.jsonl"}' "$S" "$1" "$T" "$T" | "$H"
 }
 # case: where the message comes from, its text, and a word the answer must hold
 check() {
@@ -53,5 +53,12 @@ out=$(hook Stop)
 [[ $out == *"hello"* ]] && [ -e "$HOME/.fleet/keep/$S" ] || { echo "wrong: Stop with a message gave: $out"; wrong=1; }
 rm "$HOME/.fleet/open/$S"
 check relay "! $T/ok.sh" 'REFUSED'
+# a prompt that answers the item ("3 done") may empty the list first; the
+# move in the session's last answer still lets the command run
+said() { printf '{"type":"user"}\n{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" > "$T/t.jsonl"; }
+said "Done.\\n\\n3. Your move: \`! $T/ok.sh\` uploads."
+check relay "! $T/ok.sh" "pages up in $T"
+said "\`! $T/bad.sh\` is not a move."
+check relay "! $T/bad.sh" 'REFUSED'
 [ $wrong = 0 ] && echo "all cases right"
 exit $wrong

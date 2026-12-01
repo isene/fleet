@@ -202,7 +202,7 @@ When idle the hook is one stat of a usually absent directory.
 
 A phone message with a line that starts with `!` runs a command on the
 laptop. The hook runs it only when the command is one of that session's
-open moves, word for word (a move such as
+open moves, or a move in its last answer that the same prompt just closed, word for word (a move such as
 "`! /tmp/deploy.sh` uploads the pages"), and hands the session its output
 and exit code. The session does not run it again. Running the move answers
 its item, so the hook closes it at once, the way the phone's Drop does. Any other command
