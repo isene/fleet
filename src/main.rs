@@ -363,6 +363,8 @@ fn main() {
     let mut keyed = true;
     // The Claude processes a thread waits on, to hear when each ends.
     let mut heard: std::collections::HashSet<u32> = Default::default();
+    // A picture from the inbox, shown small at the right above it.
+    let mut thumb = Thumb::default();
 
     loop {
         // The folders that changed since the last tick; only those are
@@ -613,6 +615,13 @@ fn main() {
             draw_footer(cols, rows, focus, &flash,
                         rollup_rows.is_some(), &msg_to, &msg_buf, old);
         }
+        // Glass draws a picture over everything, so it goes while a
+        // popup or the rollup is up.
+        let pick = (over.is_none() && rollup_rows.is_none()).then(|| {
+            let shown = inbox_h.saturating_sub(1).min(items.len());
+            thumb_pick(&items, shown, focus == Focus::Inbox, sel_i)
+        }).flatten();
+        thumb.set(pick, cols, 1 + sess_h as u16);
 
         // A working session changes from second to second, and a wake
         // waits to be typed: look every 2 s. A quiet fleet sleeps until a
@@ -1033,6 +1042,7 @@ fn main() {
                     if let Some(b) = &cur_bg {
                         args.push(format!("#{}", b));
                     }
+                    thumb.hide();
                     Crust::cleanup();
                     let _ = Command::new("prism").args(&args).status();
                     Crust::init();
@@ -1118,7 +1128,64 @@ fn main() {
         }
         sel_path = sess.get(sel_s).map(|s| s.path.clone());
     }
+    thumb.hide();
     Crust::cleanup();
+}
+
+/// A picture from the inbox, shown small at the right edge with its
+/// bottom on the last row above the inbox. Made on the first picture,
+/// so a fleet with none never asks the terminal what it can show.
+#[derive(Default)]
+struct Thumb {
+    display: Option<glow::Display>,
+    /// What is on screen: the picture, the screen width and the bottom
+    /// row it was placed for.
+    shown: Option<(std::path::PathBuf, u16, u16)>,
+}
+
+impl Thumb {
+    /// Show `pick`, or take the picture away when it is None. Nothing is
+    /// sent to the terminal while the picture and its place stay the same.
+    fn set(&mut self, pick: Option<&std::path::Path>, cols: u16, bottom: u16) {
+        let key = pick.map(|p| (p.to_path_buf(), cols, bottom));
+        if key == self.shown {
+            return;
+        }
+        self.hide();
+        let Some(path) = pick else { return };
+        self.shown = key;
+        let d = self.display.get_or_insert_with(glow::Display::new);
+        // Only kitty pictures stay put while the panes repaint under them.
+        let max_rows = bottom.saturating_sub(1).min(10);
+        if !d.keeps_pictures() || max_rows == 0 {
+            return;
+        }
+        let file = path.to_string_lossy();
+        if let Some((w, h)) = glow::fit_cells(&file, (cols / 4).clamp(12, 40), max_rows) {
+            d.show(&file, cols.saturating_sub(w) + 1, bottom + 1 - h, w, h);
+        }
+    }
+
+    fn hide(&mut self) {
+        if self.shown.take().is_some() {
+            if let Some(d) = &mut self.display {
+                d.clear_all();
+            }
+        }
+    }
+}
+
+/// The inbox picture to show: the one under the cursor when the inbox
+/// has focus, else the newest of the `shown` rows.
+fn thumb_pick(items: &[inbox::Item], shown: usize, inbox_focus: bool, sel: usize) -> Option<&std::path::Path> {
+    let picture = |i: &&inbox::Item| {
+        i.path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+        })
+    };
+    inbox_focus.then(|| items.get(sel)).flatten().filter(picture)
+        .or_else(|| items.iter().take(shown).find(picture))
+        .map(|i| i.path.as_path())
 }
 
 /// A pane's place on screen: x, y, width, height.
@@ -2437,6 +2504,19 @@ fn pad(s: &mut String, target: usize) {
 #[cfg(test)]
 mod paint_tests {
     use super::*;
+
+    #[test]
+    fn the_thumbnail_is_the_newest_picture_or_the_one_under_the_cursor() {
+        let item = |name: &str| inbox::Item {
+            label: "home".into(), path: format!("/tmp/{name}").into(), name: name.into(), age_secs: 0,
+        };
+        let items = [item("notes.txt"), item("a_scrot.png"), item("old.JPG")];
+        let name = |p: Option<&std::path::Path>| p.map(|p| p.file_name().unwrap().to_string_lossy().to_string());
+        assert_eq!(name(thumb_pick(&items, 3, false, 0)).as_deref(), Some("a_scrot.png"));
+        assert_eq!(name(thumb_pick(&items, 3, true, 2)).as_deref(), Some("old.JPG"));
+        assert_eq!(name(thumb_pick(&items, 3, true, 0)).as_deref(), Some("a_scrot.png"));
+        assert_eq!(thumb_pick(&items, 1, false, 0), None);
+    }
 
     /// The inbox gains an item: it gets a row taller and the session list
     /// a row shorter. Neither pane may keep what it showed at its old
