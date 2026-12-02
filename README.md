@@ -71,8 +71,8 @@ that at a glance, in one TUI.
 
 - Files that recently arrived, newest first
 - `o` opens the selected item, `d` flags it, `<` deletes what is flagged
-- A picture shows small at the right, just above the pane: the newest
-  one, or the one under the cursor (where the terminal shows images)
+- The picture under the cursor shows small at the right, just above the
+  pane (where the terminal shows images)
 
 ## Install
 

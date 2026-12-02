@@ -615,12 +615,11 @@ fn main() {
             draw_footer(cols, rows, focus, &flash,
                         rollup_rows.is_some(), &msg_to, &msg_buf, old);
         }
-        // Glass draws a picture over everything, so it goes while a
-        // popup or the rollup is up.
-        let pick = (over.is_none() && rollup_rows.is_none()).then(|| {
-            let shown = inbox_h.saturating_sub(1).min(items.len());
-            thumb_pick(&items, shown, focus == Focus::Inbox, sel_i)
-        }).flatten();
+        // A picture shows only while the inbox cursor is on it. Glass
+        // draws a picture over everything, so it goes while a popup or
+        // the rollup is up.
+        let pick = (over.is_none() && rollup_rows.is_none() && focus == Focus::Inbox)
+            .then(|| thumb_pick(&items, sel_i)).flatten();
         thumb.set(pick, cols, 1 + sess_h as u16);
 
         // A working session changes from second to second, and a wake
@@ -1175,17 +1174,14 @@ impl Thumb {
     }
 }
 
-/// The inbox picture to show: the one under the cursor when the inbox
-/// has focus, else the newest of the `shown` rows.
-fn thumb_pick(items: &[inbox::Item], shown: usize, inbox_focus: bool, sel: usize) -> Option<&std::path::Path> {
+/// The inbox item under the cursor, when it is a picture.
+fn thumb_pick(items: &[inbox::Item], sel: usize) -> Option<&std::path::Path> {
     let picture = |i: &&inbox::Item| {
         i.path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
             matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
         })
     };
-    inbox_focus.then(|| items.get(sel)).flatten().filter(picture)
-        .or_else(|| items.iter().take(shown).find(picture))
-        .map(|i| i.path.as_path())
+    items.get(sel).filter(picture).map(|i| i.path.as_path())
 }
 
 /// A pane's place on screen: x, y, width, height.
@@ -2506,16 +2502,16 @@ mod paint_tests {
     use super::*;
 
     #[test]
-    fn the_thumbnail_is_the_newest_picture_or_the_one_under_the_cursor() {
+    fn the_thumbnail_is_the_picture_under_the_cursor() {
         let item = |name: &str| inbox::Item {
             label: "home".into(), path: format!("/tmp/{name}").into(), name: name.into(), age_secs: 0,
         };
         let items = [item("notes.txt"), item("a_scrot.png"), item("old.JPG")];
         let name = |p: Option<&std::path::Path>| p.map(|p| p.file_name().unwrap().to_string_lossy().to_string());
-        assert_eq!(name(thumb_pick(&items, 3, false, 0)).as_deref(), Some("a_scrot.png"));
-        assert_eq!(name(thumb_pick(&items, 3, true, 2)).as_deref(), Some("old.JPG"));
-        assert_eq!(name(thumb_pick(&items, 3, true, 0)).as_deref(), Some("a_scrot.png"));
-        assert_eq!(thumb_pick(&items, 1, false, 0), None);
+        assert_eq!(name(thumb_pick(&items, 1)).as_deref(), Some("a_scrot.png"));
+        assert_eq!(name(thumb_pick(&items, 2)).as_deref(), Some("old.JPG"));
+        assert_eq!(thumb_pick(&items, 0), None);
+        assert_eq!(thumb_pick(&items, 3), None);
     }
 
     /// The inbox gains an item: it gets a row taller and the session list
