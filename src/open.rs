@@ -387,10 +387,17 @@ fn take_drops(d: &Path) -> Vec<(String, u32, String)> {
     out
 }
 
+/// Where fleet notes the prompt whose answer it sent back, so it sends
+/// one back once a turn at most, also after another hook sent it first.
+fn sent(id: &str) -> PathBuf {
+    before(id).with_extension("sent")
+}
+
 /// A session's transcript is gone, and its list goes with it.
 pub fn forget(id: &str) {
     let _ = std::fs::remove_file(file(id));
     let _ = std::fs::remove_file(before(id));
+    let _ = std::fs::remove_file(sent(id));
 }
 
 /// The hook, at two moments. At a prompt of the user it deletes the items
@@ -452,8 +459,21 @@ pub fn hook(input: &str, now: u64) -> Option<String> {
         }
     }
     l.write(id);
-    if faults.is_empty() || again {
+    if faults.is_empty() {
         return None;
+    }
+    // Once a turn. When the style check sent the first version back, this
+    // rewrite is fleet's first chance: kept quiet, a clashing number was
+    // listed under another one than the user saw.
+    if prompt.is_empty() {
+        if again {
+            return None;
+        }
+    } else if std::fs::read_to_string(sent(id)).is_ok_and(|p| p == prompt) {
+        return None;
+    } else {
+        let _ = std::fs::create_dir_all(sent(id).parent().unwrap_or(Path::new("/")));
+        let _ = std::fs::write(sent(id), prompt);
     }
     let open: Vec<String> = l.items.iter()
         .filter(|i| i.turn != l.turn)
@@ -638,6 +658,23 @@ mod tests {
         // An answer to another prompt is never read onto an old list.
         hook(&event("Closed: 4", "p4", true), 100);
         assert_eq!(listed().iter().map(|i| i.0).collect::<Vec<_>>(), vec![1, 5]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The style check sends the first version back, and the rewrite
+    /// gives a move a number that is open: fleet sends that one back, once.
+    #[test]
+    fn a_clash_after_another_hook_is_sent_back() {
+        let (_lock, home) = crate::config::test_home("clash");
+        let id = "test-clash";
+        let event = |text: &str, prompt: &str, again: bool| serde_json::json!({
+            "hook_event_name": "Stop", "session_id": id, "prompt_id": prompt,
+            "stop_hook_active": again, "last_assistant_message": text}).to_string();
+        hook(&event("1. Your move: run a\n2. Your move: run b", "p1", false), 100);
+        hook(&event("Closed: 1\nDone, but not in a numbered move.", "p2", false), 100);
+        let clash = "Closed: 1\n2. Your move: run c";
+        assert!(hook(&event(clash, "p2", true), 100).is_some());
+        assert_eq!(hook(&event(clash, "p2", true), 100), None, "once a turn");
         let _ = std::fs::remove_dir_all(home);
     }
 
