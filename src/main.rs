@@ -337,6 +337,8 @@ fn main() {
     let mut phone_seen: Option<std::collections::HashSet<String>> = None;
     // When the phone's drop folder last changed, so it is read only then.
     let mut drops_at: Option<std::time::SystemTime> = None;
+    // Sessions opened for a message from the phone, and when.
+    let mut opened: std::collections::HashMap<String, std::time::Instant> = Default::default();
     let mut rollup_rows: Option<Vec<rollup::Row>> = None;
     let mut msg_to: Option<(String, String)> = None; // (bus address, shown tag)
     let mut msg_buf = String::new();
@@ -481,6 +483,12 @@ fn main() {
             };
             false
         });
+        // A message from the phone to a session that is off opens it, as
+        // Enter would; the wake below hands it the message once Claude
+        // waits at its prompt.
+        for s in phone_opens(&logs, &sess, &relay, &mut opened, std::time::Instant::now()) {
+            flash = format!("{} for a message from the phone", resurrect(wm.as_ref(), s, cfg.session_prefs.get(&s.tag)));
+        }
         // Keep a flag as long as its file is still an inbox item or a
         // pending message; a delivered message drops its flag with it.
         marked.retain(|p| {
@@ -1780,6 +1788,37 @@ fn resurrect(wm: Option<&WinMap>, s: &Session, pref: Option<&config::SessionPref
     }
 }
 
+/// The sessions to open because the phone wrote to them while they were
+/// off: the newest session under each such tag, when none under it runs.
+/// A tag opens once in two minutes, since a new Claude takes a few seconds
+/// to show as running, and a second glass would resume it twice.
+fn phone_opens<'a>(
+    logs: &[inbox::LogEntry],
+    sess: &'a [Session],
+    relay: &std::path::Path,
+    opened: &mut std::collections::HashMap<String, std::time::Instant>,
+    now: std::time::Instant,
+) -> Vec<&'a Session> {
+    let mut out = Vec::new();
+    for e in logs {
+        let Some(path) = e.path.as_deref() else { continue };
+        if !path.starts_with(relay) || !inbox::from_phone(path) {
+            continue;
+        }
+        if opened.get(&e.dest).is_some_and(|t| now.duration_since(*t).as_secs() < 120) {
+            continue;
+        }
+        let mine = || sess.iter().filter(|s| s.tag == e.dest);
+        if mine().any(|s| s.pid.is_some()) {
+            continue;
+        }
+        let Some(s) = mine().min_by_key(|s| s.age_secs) else { continue };
+        opened.insert(e.dest.clone(), now);
+        out.push(s);
+    }
+    out
+}
+
 /// Why `tag` cannot name a new session, or None when it can.
 fn new_tag_problem(tag: &str, taken: bool) -> Option<String> {
     if tag.is_empty() {
@@ -2698,6 +2737,38 @@ mod width_tests {
                 .collect(),
             eta: String::new(), ask: None,
         }
+    }
+
+    #[test]
+    fn a_phone_message_opens_the_newest_session_of_its_tag_once() {
+        let relay = std::path::PathBuf::from("/h/.fleet/relay");
+        let msg = |tag: &str, file: &str, dir: &std::path::Path| inbox::LogEntry {
+            dest: tag.into(), from: "?".into(), text: "hi".into(), ts: 0, path: Some(dir.join(tag).join(file)),
+        };
+        let mut old = session("pf", &[]);
+        old.age_secs = 900;
+        let mut new = session("pf", &[]);
+        new.id = "new".into();
+        new.age_secs = 60;
+        let mut runs = session("asm", &[]);
+        runs.pid = Some(42);
+        let sess = vec![old, new, runs];
+        let logs = vec![
+            msg("pf", "1-phone.msg", &relay),
+            msg("pf", "2-phone.msg", &relay),
+            msg("asm", "3-phone.msg", &relay),
+            // From another session on the laptop, not the phone.
+            msg("pf", "4-system.msg", &std::path::PathBuf::from("/h/.fleet/bus")),
+        ];
+        let mut opened = Default::default();
+        let t = std::time::Instant::now();
+        let ids = |v: Vec<&Session>| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(phone_opens(&logs, &sess, &relay, &mut opened, t)), vec!["new"]);
+        // The next tick, before Claude shows as running: no second glass.
+        assert!(phone_opens(&logs, &sess, &relay, &mut opened, t + std::time::Duration::from_secs(2)).is_empty());
+        // A laptop message to an off session opens nothing.
+        let bus = vec![logs[3].clone()];
+        assert!(phone_opens(&bus, &sess, &relay, &mut Default::default(), t).is_empty());
     }
 
     #[test]

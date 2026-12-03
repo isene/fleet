@@ -27,6 +27,8 @@ What keeps you in charge:
 - every message shows in the INBOX pane, and `M` lists them all
 - auto-wake is set per session with `a`, at most 4 times in 30 minutes;
   a message from your phone wakes its session without it
+- a message from your phone to a session that is off opens it in deck,
+  then hands it the message
 - gluon reads its own messages as they land, so fleet types nothing into
   its window, where the keys would reach the wrong pane; Enter on a
   message to gluon reopens the file, which gluon's watch sees
