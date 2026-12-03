@@ -187,6 +187,21 @@ fn kept(home: &Path, id: &str, path: &Path, more: bool, prompt: &str) -> String 
     std::fs::read_to_string(&file).unwrap_or_default()
 }
 
+/// Whether this answer deals with messages the bus hook handed over as
+/// the last one ended, and is no rewrite of it. Read before `note`,
+/// which takes the marks away.
+pub fn answers_messages(v: &Value) -> bool {
+    let Some(id) = v["session_id"].as_str() else { return false };
+    if !v["stop_hook_active"].as_bool().unwrap_or(false) {
+        return false;
+    }
+    let home = crate::config::home();
+    let id = safe(id);
+    let prompt = v["prompt_id"].as_str().unwrap_or("");
+    let rewrite = std::fs::read_to_string(home.join(".fleet/back").join(&id)).is_ok_and(|p| p.trim() == prompt);
+    home.join(".fleet/keep").join(&id).exists() && !rewrite
+}
+
 /// Marks an answer as sent back for a rewrite, with the turn it is in.
 /// The style hook writes the same mark.
 pub fn sent_back(v: &Value) {

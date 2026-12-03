@@ -159,14 +159,16 @@ fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let mut messages = false;
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&input) {
             if v["hook_event_name"] == "Stop" {
+                messages = done::answers_messages(&v);
                 done::note(&v, now);
             } else if v["notification_type"] == "permission_prompt" {
                 done::ask(&v, now);
             }
         }
-        if let Some(out) = open::hook(&input, now) {
+        if let Some(out) = open::hook_with(&input, now, messages) {
             if out.contains("\"decision\":\"block\"") {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&input) {
                     done::sent_back(&v);

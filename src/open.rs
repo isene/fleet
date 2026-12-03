@@ -406,6 +406,14 @@ pub fn forget(id: &str) {
 /// when the answer has to be written again. It sends an answer back once
 /// per turn at most, and it writes a file only when something changed.
 pub fn hook(input: &str, now: u64) -> Option<String> {
+    hook_with(input, now, false)
+}
+
+/// The hook, told whether this answer deals with messages the bus hook
+/// handed over as the last one ended. Such an answer is a new one: read
+/// as a rewrite, it put its own items in place of the last answer's, and
+/// a sweep's five questions vanished from the phone (3 Dec 2026).
+pub fn hook_with(input: &str, now: u64, messages: bool) -> Option<String> {
     let v: Value = serde_json::from_str(input).ok()?;
     let id = v["session_id"].as_str()?;
     if v["hook_event_name"] == "UserPromptSubmit" {
@@ -425,8 +433,11 @@ pub fn hook(input: &str, now: u64) -> Option<String> {
     }
     let said = said(v["last_assistant_message"].as_str()?);
     let prompt = v["prompt_id"].as_str().unwrap_or("");
-    let again = v["stop_hook_active"].as_bool().unwrap_or(false);
+    let again = v["stop_hook_active"].as_bool().unwrap_or(false) && !messages;
     let mut l = Ledger::read(id);
+    if messages && !prompt.is_empty() {
+        l.keep(id, prompt); // what a rewrite of this answer goes back to
+    }
     let mut changed = !l.answered.is_empty();
     l.answered.clear();
     // An answer written again after a hook replaces the one sent back:
@@ -658,6 +669,24 @@ mod tests {
         // An answer to another prompt is never read onto an old list.
         hook(&event("Closed: 4", "p4", true), 100);
         assert_eq!(listed().iter().map(|i| i.0).collect::<Vec<_>>(), vec![1, 5]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn an_answer_to_handed_over_messages_keeps_the_last_answers_items() {
+        let (_lock, home) = crate::config::test_home("bus-turn");
+        let id = "test-bus-turn";
+        let event = |text: &str, again: bool| serde_json::json!({
+            "hook_event_name": "Stop", "session_id": id, "prompt_id": "p1",
+            "stop_hook_active": again, "last_assistant_message": text}).to_string();
+        let listed = || load(id, true).iter().map(|i| i.num).collect::<Vec<_>>();
+        hook_with(&event("1. Your move: run a\n2. Your move: run b", false), 100, false);
+        hook_with(&event("Started the review; nothing to decide.", true), 100, true);
+        assert_eq!(listed(), vec![1, 2]);
+        // A rewrite after that answer goes back to the list it found.
+        hook_with(&event("Closed: 1\nDone.", true), 100, false);
+        hook_with(&event("Done after all.", true), 100, false);
+        assert_eq!(listed(), vec![1, 2]);
         let _ = std::fs::remove_dir_all(home);
     }
 
