@@ -270,6 +270,10 @@ which numbers are open and which one a new item takes, as in `Open
 items: 2, 4, 7. A new item takes 1 (numbers closed in this answer are
 free only from the next answer).` That is about 40 tokens a prompt.
 
+A prompt that names scrot, in any case, also gets the paths of the
+three newest screenshots, with their age: scrot's files in `~` and any
+image in `~/.transfer`. The folders are read only when the word is there.
+
 Add the hook to `~/.claude/settings.json` under `hooks.Stop` and under
 `hooks.UserPromptSubmit`:
 

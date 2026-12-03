@@ -19,7 +19,8 @@
 //! an open item's number, as in "3 y", answers that item, and fleet
 //! deletes it at once. A session that still needs it lists it again.
 //! While items stay open, the hook then tells Claude their numbers and
-//! the one a new item takes, in one line.
+//! the one a new item takes, in one line. A prompt that names scrot gets
+//! the paths of the three newest screenshots too.
 //!
 //! The phone can delete an item too, for one answered on the laptop: the
 //! fleet server writes a file to ~/.fleet/relay/.drop, and fleet deletes
@@ -428,7 +429,7 @@ pub fn forget(id: &str) {
     let _ = std::fs::remove_file(sent(id));
 }
 
-/// What Claude is told at a prompt, while items are open: their numbers
+/// The line Claude is told at a prompt, while items are open: their numbers
 /// and the one a new item takes. A number the prompt just answered is
 /// skipped, as one the answer closes would be. Nothing when none is open.
 fn context(l: &Ledger, answered: &[u32]) -> Option<String> {
@@ -438,19 +439,51 @@ fn context(l: &Ledger, answered: &[u32]) -> Option<String> {
     }
     open.sort();
     let open: Vec<String> = open.iter().map(|n| n.to_string()).collect();
-    let line = format!(
+    Some(format!(
         "Open items: {}. A new item takes {} (numbers closed in this answer are free only from the next answer).",
         open.join(", "),
         l.free(answered),
-    );
-    Some(serde_json::json!({"hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit", "additionalContext": line}}).to_string())
+    ))
+}
+
+/// The newest screenshots, for a prompt that names scrot in any case:
+/// sessions looked them up with `ls -t ~/*scrot*.png` 232 times in a
+/// month. The three newest, with their age: scrot's files in ~ and any
+/// image in ~/.transfer. Battery: one word check per prompt; the two
+/// folders are read only when the word is there.
+fn screenshots(prompt: &str, now: u64) -> Option<String> {
+    if !prompt.as_bytes().windows(5).any(|w| w.eq_ignore_ascii_case(b"scrot")) {
+        return None;
+    }
+    let mut found: Vec<(u64, PathBuf)> = Vec::new();
+    for (dir, scrot_only) in [(home(), true), (home().join(".transfer"), false)] {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let image = [".png", ".jpg", ".jpeg", ".webp"].iter().any(|x| name.ends_with(x));
+            if !image || (scrot_only && !name.contains("scrot")) {
+                continue;
+            }
+            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                let at = t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                found.push((at, e.path()));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Some("Newest screenshots: none in ~ or ~/.transfer.".into());
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let list: Vec<String> = found.iter().take(3)
+        .map(|(at, p)| format!("{} ({} old)", p.display(), crate::fmt_age(now.saturating_sub(*at))))
+        .collect();
+    Some(format!("Newest screenshots: {}.", list.join(", ")))
 }
 
 /// The hook, at two moments. At a prompt of the user it deletes the items
 /// the prompt answers, and returns the line that tells Claude which
-/// numbers are open. At the end of an answer it takes the answer in,
-/// shows what was hidden and not closed, and returns the line to print
+/// numbers are open, and the newest screenshots when the prompt asks. At
+/// the end of an answer it takes the answer in, shows what was hidden and
+/// not closed, and returns the line to print
 /// when the answer has to be written again. It sends an answer back once
 /// per turn at most, and it writes a file only when something changed.
 pub fn hook(input: &str, now: u64) -> Option<String> {
@@ -465,8 +498,9 @@ pub fn hook_with(input: &str, now: u64, messages: bool) -> Option<String> {
     let v: Value = serde_json::from_str(input).ok()?;
     let id = v["session_id"].as_str()?;
     if v["hook_event_name"] == "UserPromptSubmit" {
+        let prompt = v["prompt"].as_str()?;
         let mut l = Ledger::read(id);
-        let nums = answers(v["prompt"].as_str()?);
+        let nums = answers(prompt);
         let gone: Vec<u32> = l.items.iter().map(|i| i.num).filter(|n| nums.contains(n)).collect();
         l.items.retain(|i| !gone.contains(&i.num));
         // A file from a fleet that hid answered items may still name some.
@@ -474,7 +508,12 @@ pub fn hook_with(input: &str, now: u64, messages: bool) -> Option<String> {
             l.answered.clear();
             l.write(id);
         }
-        return context(&l, &gone);
+        let lines: Vec<String> = [screenshots(prompt, now), context(&l, &gone)].into_iter().flatten().collect();
+        if lines.is_empty() {
+            return None;
+        }
+        return Some(serde_json::json!({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": lines.join("\n")}}).to_string());
     }
     if v["hook_event_name"] != "Stop" {
         return None;
@@ -851,6 +890,37 @@ mod tests {
         // 3 was not open, so it stays free.
         assert!(told("2 y\n3 n").starts_with("Open items: 4. A new item takes 1 "));
         assert_eq!(says("4 y"), None, "the last one answered");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_prompt_that_names_scrot_gets_the_newest_screenshots() {
+        let (_lock, home) = crate::config::test_home("scrot");
+        let now = 1_000_000;
+        let prompt = |text: &str| hook(&serde_json::json!({"hook_event_name": "UserPromptSubmit",
+            "session_id": "test-scrot", "prompt": text}).to_string(), now);
+        let told = |text: &str| {
+            let v: Value = serde_json::from_str(&prompt(text).expect("a line for Claude")).unwrap();
+            v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+        };
+        assert_eq!(told("see the Scrot"), "Newest screenshots: none in ~ or ~/.transfer.");
+        std::fs::create_dir_all(home.join(".transfer")).unwrap();
+        let shot = |name: &str, age: u64| {
+            let p = home.join(name);
+            std::fs::write(&p, "x").unwrap();
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(now - age);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(at).unwrap();
+        };
+        shot("a_scrot.png", 7200);
+        shot("b_scrot.png", 90);
+        shot("old_scrot.png", 200_000);
+        shot("photo.png", 5); // in ~ only scrot's own files count
+        shot(".transfer/phone.JPG", 30);
+        shot(".transfer/notes.txt", 1);
+        let h = home.display();
+        assert_eq!(told("look at the SCROT"), format!("Newest screenshots: {h}/.transfer/phone.JPG (30s old), \
+            {h}/b_scrot.png (1m old), {h}/a_scrot.png (2h0m old)."));
+        assert_eq!(prompt("look at the screen"), None, "no word, no folder read");
         let _ = std::fs::remove_dir_all(home);
     }
 
