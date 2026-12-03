@@ -273,8 +273,13 @@ items: 2, 4, 7. A new item takes 1 (numbers closed in this answer are
 free only from the next answer).` That is about 40 tokens a prompt.
 
 A prompt that names scrot, in any case, also gets the paths of the
-three newest screenshots, with their age: scrot's files in `~` and any
-image in `~/.transfer`. The folders are read only when the word is there.
+three newest screenshots, with their age, from the `consume` folders in
+`~/.fleetrc`. The folders are read only when the word is there.
+
+A picture Claude reads from a `consume` folder is deleted afterwards, so
+screenshots you have shown a session stop piling up. That takes the hook
+under `hooks.PostToolUse` too, with `"matcher": "Read"`. It costs one
+fleet start of about 1 ms per file a session reads.
 
 Add the hook to `~/.claude/settings.json` under `hooks.Stop` and under
 `hooks.UserPromptSubmit`:
@@ -401,6 +406,9 @@ built-in watches, so the tool adapts to where YOUR items land:
 # inbox <label> <dir> <glob>
 inbox scrots ~           *_scrot.png
 inbox phone  ~/.transfer *
+# consume <dir> <glob>...   pictures used up once Claude reads them (any case)
+consume ~           *_scrot.png
+consume ~/.transfer *.png *.jpg *.jpeg *.webp
 recent_days 7      # sessions younger than this are listed
 idle_mins 30       # older than this and a live session shows "idle"
 inbox_days 3       # inbox items younger than this are shown

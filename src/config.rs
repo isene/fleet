@@ -1,6 +1,10 @@
 //! ~/.fleetrc — plain text, whitespace-separated, '#' comments.
 //!
 //!   inbox <label> <dir> <glob>     a folder to watch for arriving items
+//!   consume <dir> <glob>...        a picture Claude reads from <dir> whose
+//!                                  name matches a glob (any case) is deleted
+//!                                  afterwards; a prompt naming scrot lists
+//!                                  the newest of them. None by default
 //!   recent_days N                  sessions younger than this are listed
 //!   idle_mins N                    older than this and a session is "idle"
 //!   inbox_days N                   inbox items younger than this are shown
@@ -60,6 +64,9 @@ pub struct Config {
     /// the ones set apart from that.
     pub dim: bool,
     pub dim_tags: HashMap<String, bool>,
+    /// Folders whose pictures are used up once Claude reads them, each
+    /// with its name patterns, lowercased.
+    pub consume: Vec<(PathBuf, Vec<String>)>,
 }
 
 /// A 1-based workspace field from the config ('-' = none) to 0-based.
@@ -139,6 +146,7 @@ impl Config {
             autowake: HashSet::new(),
             dim: true,
             dim_tags: HashMap::new(),
+            consume: Vec::new(),
         };
         let mut have_inbox = false;
         if let Ok(text) = std::fs::read_to_string(home().join(".fleetrc")) {
@@ -161,6 +169,9 @@ impl Config {
                             dir: expand(dir),
                             glob: glob.to_string(),
                         });
+                    }
+                    ["consume", dir, globs @ ..] if !globs.is_empty() => {
+                        cfg.consume.push((expand(dir), globs.iter().map(|g| g.to_lowercase()).collect()));
                     }
                     ["recent_days", n] => cfg.recent_days = n.parse().unwrap_or(cfg.recent_days),
                     ["idle_mins", n] => cfg.idle_mins = n.parse().unwrap_or(cfg.idle_mins),
@@ -201,6 +212,19 @@ impl Config {
             });
         }
         cfg
+    }
+}
+
+impl Config {
+    /// Whether `path` is a file straight in a `consume` folder whose name
+    /// matches one of its globs, in any case. A dot file only when the
+    /// glob starts with a dot.
+    pub fn consumed(&self, path: &Path) -> bool {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        let name = name.to_string_lossy().to_lowercase();
+        self.consume.iter().any(|(d, globs)| {
+            d == dir && globs.iter().any(|g| !(name.starts_with('.') && !g.starts_with('.')) && glob_match(g, &name))
+        })
     }
 }
 
@@ -356,5 +380,25 @@ mod dim_tests {
         write_dim(true, &HashMap::new());
         assert_eq!(std::fs::read_to_string(dir.join(".fleetrc")).unwrap(), "parked x\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_in_a_consume_folder_is_used_up_and_nothing_else() {
+        let (_lock, home) = test_home("consume");
+        let read = |p: &str| Config::load().consumed(&home.join(p));
+        assert!(!read("a_scrot.png"), "no consume line, nothing is used up");
+        std::fs::write(home.join(".fleetrc"), "consume ~ *_scrot.png\nconsume ~/.transfer *.png *.jpg\n").unwrap();
+        assert!(read("a_scrot.png"));
+        assert!(read(".transfer/Screenshot_1.JPG"), "any case");
+        assert!(!read(".transfer/book.pdf"));
+        assert!(!read("photo.png"), "only scrot's own files in ~");
+        assert!(!read("Pics/a_scrot.png"), "only straight in the folder");
+        assert!(!read(".transfer/.hidden.png"));
+        let _ = std::fs::remove_dir_all(home);
     }
 }

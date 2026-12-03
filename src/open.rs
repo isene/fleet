@@ -448,19 +448,21 @@ fn context(l: &Ledger, answered: &[u32]) -> Option<String> {
 
 /// The newest screenshots, for a prompt that names scrot in any case:
 /// sessions looked them up with `ls -t ~/*scrot*.png` 232 times in a
-/// month. The three newest, with their age: scrot's files in ~ and any
-/// image in ~/.transfer. Battery: one word check per prompt; the two
+/// month. The three newest, with their age, from the `consume` folders
+/// of ~/.fleetrc. Battery: one word check per prompt; the config and the
 /// folders are read only when the word is there.
 fn screenshots(prompt: &str, now: u64) -> Option<String> {
     if !prompt.as_bytes().windows(5).any(|w| w.eq_ignore_ascii_case(b"scrot")) {
         return None;
     }
+    let cfg = crate::config::Config::load();
+    if cfg.consume.is_empty() {
+        return None;
+    }
     let mut found: Vec<(u64, PathBuf)> = Vec::new();
-    for (dir, scrot_only) in [(home(), true), (home().join(".transfer"), false)] {
+    for (dir, _) in &cfg.consume {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            let image = [".png", ".jpg", ".jpeg", ".webp"].iter().any(|x| name.ends_with(x));
-            if !image || (scrot_only && !name.contains("scrot")) {
+            if !cfg.consumed(&e.path()) {
                 continue;
             }
             if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
@@ -470,7 +472,13 @@ fn screenshots(prompt: &str, now: u64) -> Option<String> {
         }
     }
     if found.is_empty() {
-        return Some("Newest screenshots: none in ~ or ~/.transfer.".into());
+        let short = |d: &Path| match d.strip_prefix(home()) {
+            Ok(r) if r.as_os_str().is_empty() => "~".to_string(),
+            Ok(r) => format!("~/{}", r.display()),
+            Err(_) => d.display().to_string(),
+        };
+        let dirs: Vec<String> = cfg.consume.iter().map(|(d, _)| short(d)).collect();
+        return Some(format!("Newest screenshots: none in {}.", dirs.join(" or ")));
     }
     found.sort_by(|a, b| b.0.cmp(&a.0));
     let list: Vec<String> = found.iter().take(3)
@@ -903,6 +911,8 @@ mod tests {
             let v: Value = serde_json::from_str(&prompt(text).expect("a line for Claude")).unwrap();
             v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
         };
+        assert_eq!(prompt("see the Scrot"), None, "no consume folders, no line");
+        std::fs::write(home.join(".fleetrc"), "consume ~ *_scrot.png\nconsume ~/.transfer *.png *.jpg\n").unwrap();
         assert_eq!(told("see the Scrot"), "Newest screenshots: none in ~ or ~/.transfer.");
         std::fs::create_dir_all(home.join(".transfer")).unwrap();
         let shot = |name: &str, age: u64| {

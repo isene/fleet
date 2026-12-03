@@ -161,6 +161,15 @@ fn main() {
             .unwrap_or(0);
         let mut messages = false;
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&input) {
+            // After a Read: a picture from a `consume` folder is used up.
+            if v["hook_event_name"] == "PostToolUse" {
+                if let Some(p) = v["tool_input"]["file_path"].as_str().map(std::path::Path::new) {
+                    if Config::load().consumed(p) {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+                return;
+            }
             if v["hook_event_name"] == "Stop" {
                 messages = done::answers_messages(&v);
                 done::note(&v, now);
