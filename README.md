@@ -257,9 +257,18 @@ phone showed.
 
 The `fleet --hook` hook does both. It reads each prompt and each
 finished answer, and keeps one small file per session in
-`~/.fleet/open/`. When a number is missing or taken, it sends the answer
-back once and names the first free number. An item is never dropped for
-a fault: it gets the lowest free number.
+`~/.fleet/open/`. When a number is missing or taken by another
+question, it sends the answer back once and names the first free number.
+An item is never dropped for a fault: it gets the lowest free number.
+
+An open item in new words keeps its number and takes the new words. It
+is the same item when more than half the words of four letters or more
+in the shorter text are in the other.
+
+At each prompt, while items are open, the hook tells Claude in one line
+which numbers are open and which one a new item takes, as in `Open
+items: 2, 4, 7. A new item takes 1 (numbers closed in this answer are
+free only from the next answer).` That is about 40 tokens a prompt.
 
 Add the hook to `~/.claude/settings.json` under `hooks.Stop` and under
 `hooks.UserPromptSubmit`:

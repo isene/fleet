@@ -11,12 +11,15 @@
 //!
 //! A closed item's number is free again, so the numbers stay small: a new
 //! item takes the lowest one that is not open. The hook sends an answer
-//! back once when a number is missing or taken, and names the first free
-//! one.
+//! back once when a number is missing or taken by another question, and
+//! names the first free one. An open item in new words is the same item,
+//! and keeps the new words.
 //!
 //! The same hook reads each prompt of the user. A line that starts with
 //! an open item's number, as in "3 y", answers that item, and fleet
 //! deletes it at once. A session that still needs it lists it again.
+//! While items stay open, the hook then tells Claude their numbers and
+//! the one a new item takes, in one line.
 //!
 //! The phone can delete an item too, for one answered on the laptop: the
 //! fleet server writes a file to ~/.fleet/relay/.drop, and fleet deletes
@@ -98,6 +101,30 @@ fn short(text: &str) -> String {
 /// may change while it stays open.
 fn subject(text: &str) -> &str {
     text.split(" → ").next().unwrap_or(text)
+}
+
+/// Whether two texts are one item in new words: the same question, or
+/// more than half the words of four letters or more in the shorter one
+/// are in the other. A reworded move keeps its script, path or name; a
+/// new question under an old number shares little more than "Shall".
+/// Over 14 days of answers sent back, this took 22 of 26 rewordings and
+/// 1 of 8 new questions.
+fn same(a: &str, b: &str) -> bool {
+    if subject(a) == subject(b) {
+        return true;
+    }
+    let words = |t: &str| {
+        let mut w: Vec<String> = subject(t).split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| w.chars().count() >= 4)
+            .collect();
+        w.sort();
+        w.dedup();
+        w
+    };
+    let (a, b) = (words(a), words(b));
+    let shared = a.iter().filter(|w| b.contains(w)).count();
+    shared * 2 > a.len().min(b.len())
 }
 
 /// Read an answer for open items. A decisions table is one with a
@@ -304,11 +331,12 @@ impl Ledger {
             };
             match self.items.iter_mut().find(|i| i.num == n) {
                 // The same item again: listed once more, its recommendation
-                // changed, or reworded in the rewrite of this turn's answer.
-                Some(i) if i.turn == turn || subject(&i.text) == subject(text) => i.text = text.clone(),
+                // changed, reworded, or anything in the rewrite of this
+                // turn's answer. The new words are kept.
+                Some(i) if i.turn == turn || same(&i.text, text) => i.text = text.clone(),
                 Some(i) => {
-                    // The whole text, so the session can see what it changed.
-                    faults.push(format!("number {} is open as \"{}\"; repeat that text word for word, or close it", n, i.text));
+                    // The whole text, so the session can see the clash.
+                    faults.push(format!("number {} is open as \"{}\"; give the new item a free number", n, i.text));
                     late.push(text);
                 }
                 None if said.closed.contains(&n) => {
@@ -400,8 +428,28 @@ pub fn forget(id: &str) {
     let _ = std::fs::remove_file(sent(id));
 }
 
+/// What Claude is told at a prompt, while items are open: their numbers
+/// and the one a new item takes. A number the prompt just answered is
+/// skipped, as one the answer closes would be. Nothing when none is open.
+fn context(l: &Ledger, answered: &[u32]) -> Option<String> {
+    let mut open: Vec<u32> = l.items.iter().map(|i| i.num).collect();
+    if open.is_empty() {
+        return None;
+    }
+    open.sort();
+    let open: Vec<String> = open.iter().map(|n| n.to_string()).collect();
+    let line = format!(
+        "Open items: {}. A new item takes {} (numbers closed in this answer are free only from the next answer).",
+        open.join(", "),
+        l.free(answered),
+    );
+    Some(serde_json::json!({"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": line}}).to_string())
+}
+
 /// The hook, at two moments. At a prompt of the user it deletes the items
-/// the prompt answers. At the end of an answer it takes the answer in,
+/// the prompt answers, and returns the line that tells Claude which
+/// numbers are open. At the end of an answer it takes the answer in,
 /// shows what was hidden and not closed, and returns the line to print
 /// when the answer has to be written again. It sends an answer back once
 /// per turn at most, and it writes a file only when something changed.
@@ -419,14 +467,14 @@ pub fn hook_with(input: &str, now: u64, messages: bool) -> Option<String> {
     if v["hook_event_name"] == "UserPromptSubmit" {
         let mut l = Ledger::read(id);
         let nums = answers(v["prompt"].as_str()?);
-        let had = l.items.len();
-        l.items.retain(|i| !nums.contains(&i.num));
+        let gone: Vec<u32> = l.items.iter().map(|i| i.num).filter(|n| nums.contains(n)).collect();
+        l.items.retain(|i| !gone.contains(&i.num));
         // A file from a fleet that hid answered items may still name some.
-        if l.items.len() != had || !l.answered.is_empty() {
+        if !gone.is_empty() || !l.answered.is_empty() {
             l.answered.clear();
             l.write(id);
         }
-        return None;
+        return context(&l, &gone);
     }
     if v["hook_event_name"] != "Stop" {
         return None;
@@ -633,7 +681,7 @@ mod tests {
         let listed = || load(&id, true).iter().map(|i| i.num).collect::<Vec<u32>>();
         stop("Your move 1: run it\nYour move 2: look\nYour move 3: wait", "p1");
         // 1 is answered. 9 is not open, and "2nd" starts a sentence.
-        assert_eq!(says("1 y\n2nd try failed\n9 n", "p2"), None);
+        assert!(says("1 y\n2nd try failed\n9 n", "p2").is_some_and(|o| o.contains("Open items: 2, 3.")));
         assert_eq!(listed(), vec![2, 3]);
         // The answer closes nothing, and 1 stays gone.
         stop("Looked at it.", "p2");
@@ -750,12 +798,60 @@ mod tests {
     }
 
     #[test]
-    fn a_reworded_move_is_sent_back_with_the_whole_open_text() {
+    fn a_reworded_item_keeps_its_number_and_takes_the_new_words() {
         let mut l = Ledger::new();
         turns(&mut l, &["2. Your move: play it until it skips, then tell me roughly when it happened."]);
-        let faults = turns(&mut l, &["2. Your move: play it until it skips, then tell me the time."]);
+        assert!(turns(&mut l, &["2. Your move: play it until it skips, then tell me the time."]).is_empty());
+        assert_eq!(open(&l), vec![(2, "play it until it skips, then tell me the time.")]);
+        // A script to run again, said in other words (from a real answer).
+        turns(&mut l, &["3. Your move: run `! /tmp/camtest.sh` (on your clipboard). The camera light is on \
+                         for about a minute, and it prints five lines ending in `rc=0`."]);
+        let again = "run `! /tmp/camtest.sh` again (on your clipboard). It prints five lines; `rc=0` on \
+                     each means a frame was saved.";
+        assert!(turns(&mut l, &[&format!("3. Your move: {again}")]).is_empty());
+        assert_eq!(open(&l)[1], (3, again));
+    }
+
+    #[test]
+    fn a_new_question_under_an_open_number_is_sent_back_with_the_whole_open_text() {
+        let mut l = Ledger::new();
+        turns(&mut l, &["| # | Question | Rec |\n|--|--|--|\n\
+                         | 1 | Shall I publish onepage 0.14.0 once you've tried the buttons? | Yes |"]);
+        let faults = turns(&mut l, &["1. Your move: unlock the phone and say \"go\"."]);
         assert_eq!(faults.len(), 1);
-        assert!(faults[0].contains("tell me roughly when it happened.\"; repeat that text"), "{}", faults[0]);
+        assert!(faults[0].contains("tried the buttons? → Yes\"; give the new item a free number"), "{}", faults[0]);
+        assert_eq!(open(&l), vec![
+            (1, "Shall I publish onepage 0.14.0 once you've tried the buttons? → Yes"),
+            (2, "unlock the phone and say \"go\".")]);
+        // Words they share are not enough: more than half of the shorter one's must be.
+        assert!(!same("Should I restart the server?", "Should I delete the log?"));
+        assert!(!same("run b", "run c"), "short words count for nothing");
+        assert!(same("run b", "run b → yes"), "the same question");
+    }
+
+    #[test]
+    fn a_prompt_tells_claude_the_open_numbers() {
+        let (_lock, home) = crate::config::test_home("context");
+        let id = "test-context";
+        let event = |name: &str, key: &str, text: &str| serde_json::json!({
+            "hook_event_name": name, "session_id": id, "prompt_id": "p1", key: text}).to_string();
+        let says = |text: &str| hook(&event("UserPromptSubmit", "prompt", text), 100);
+        let told = |text: &str| {
+            let v: Value = serde_json::from_str(&says(text).expect("a line for Claude")).unwrap();
+            assert!(v.get("decision").is_none(), "never a block");
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+            v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+        };
+        assert_eq!(says("hello"), None, "nothing open, nothing said");
+        hook(&event("Stop", "last_assistant_message", "1. Your move: run a\n2. Your move: run b\n4. Your move: run d"), 100);
+        assert_eq!(told("what now?"), "Open items: 1, 2, 4. A new item takes 3 \
+                   (numbers closed in this answer are free only from the next answer).");
+        // 1 is answered and deleted, and is not free in the answer to this prompt.
+        assert!(told("1 y").starts_with("Open items: 2, 4. A new item takes 3 "));
+        // 3 was not open, so it stays free.
+        assert!(told("2 y\n3 n").starts_with("Open items: 4. A new item takes 1 "));
+        assert_eq!(says("4 y"), None, "the last one answered");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
