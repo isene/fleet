@@ -67,10 +67,14 @@ mod os {
     }
 
     /// True when the session reads its fleet messages without being typed
-    /// to: deck under gluon starts Claude with FLEET_SELF_WAKE=1.
+    /// to: deck under gluon starts Claude with FLEET_SELF_WAKE=1. The mark
+    /// counts only with gluon as the parent: a terminal opened from that
+    /// Claude passes the mark on to every session started in it, and those
+    /// were never woken (2026-12-04).
     pub fn wakes_itself(pid: u32) -> bool {
-        std::fs::read(format!("/proc/{}/environ", pid))
-            .is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == b"FLEET_SELF_WAKE=1"))
+        ppid(pid).is_some_and(|p| comm(p) == "gluon")
+            && std::fs::read(format!("/proc/{}/environ", pid))
+                .is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == b"FLEET_SELF_WAKE=1"))
     }
 
     /// Each child's pid and name, with the children of every thread.
@@ -211,23 +215,46 @@ pub use os::{alive, children, claude_pids, cwd, ppid, under_deck, wakes_itself};
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
+    use std::process::Command;
+
+    /// The sleep that `host` runs, once it has started.
+    fn sleep_under(host: &std::process::Child) -> u32 {
+        (0..200).find_map(|_| {
+            let c = super::children(host.id()).into_iter().find(|c| c.1 == "sleep").map(|c| c.0);
+            if c.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            c
+        }).expect("the sleep never started")
+    }
+
     #[test]
-    fn a_process_started_with_the_mark_wakes_itself() {
-        let mut marked = std::process::Command::new("sleep").arg("5")
-            .env("FLEET_SELF_WAKE", "1").spawn().unwrap();
-        // spawn can return before the child's exec, while it still has
-        // the test's own environment; wait for the exec.
-        let marked_now = || super::wakes_itself(marked.id());
-        let seen = (0..100).any(|_| marked_now() || {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            false
-        });
-        assert!(seen);
-        // A test run from a Claude pane that wakes itself has the mark too.
-        if std::env::var_os("FLEET_SELF_WAKE").is_none() {
-            assert!(!super::wakes_itself(std::process::id()));
+    fn only_a_marked_session_under_gluon_wakes_itself() {
+        let dir = std::env::temp_dir().join(format!("fleet-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gluon = dir.join("gluon");
+        std::fs::copy("/bin/sh", &gluon).unwrap();
+        let run = |prog: &std::path::Path, mark: bool| {
+            let mut c = Command::new(prog);
+            c.args(["-c", "sleep 5; :"]);
+            if mark { c.env("FLEET_SELF_WAKE", "1"); } else { c.env_remove("FLEET_SELF_WAKE"); }
+            c.spawn().unwrap()
+        };
+        let mut hosts = [
+            run(&gluon, true),
+            run(std::path::Path::new("/bin/sh"), true),
+            run(&gluon, false),
+        ];
+        let sleeps: Vec<u32> = hosts.iter().map(sleep_under).collect();
+        let woken: Vec<bool> = sleeps.iter().map(|&p| super::wakes_itself(p)).collect();
+        for (h, &p) in hosts.iter_mut().zip(&sleeps) {
+            unsafe { libc::kill(p as i32, libc::SIGKILL) };
+            let _ = h.kill();
+            let _ = h.wait();
         }
-        let _ = marked.kill();
-        let _ = marked.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Under gluon with the mark; the mark passed on by a terminal; gluon
+        // with no mark.
+        assert_eq!(woken, [true, false, false]);
     }
 }
