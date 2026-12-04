@@ -533,7 +533,9 @@ fn main() {
         //
         // A message from the phone wakes its session, marked or not, since
         // you wrote it away from the laptop: it skips the window check and
-        // the 4 in 30 minutes, which stop sessions, not you.
+        // the 4 in 30 minutes, which stop sessions, not you. A file that
+        // ends in -open.msg (kastrup) wakes its session marked or not too,
+        // and skips the window check in a window fleet just opened for it.
         auto_woken.retain(|p| logs.iter().any(|e| e.path.as_deref() == Some(p.as_path())));
         if wake.is_none() {
             let now_i = std::time::Instant::now();
@@ -541,7 +543,8 @@ fn main() {
             for e in &logs {
                 let Some(path) = &e.path else { continue };
                 let phone = inbox::from_phone(path);
-                if !(phone || cfg.autowake.contains(&e.dest)) || auto_woken.contains(path) {
+                let open = inbox::opens(path);
+                if !(phone || open || cfg.autowake.contains(&e.dest)) || auto_woken.contains(path) {
                     continue;
                 }
                 let Some(s) = sess.iter().find(|s| s.tag == e.dest) else { continue };
@@ -550,7 +553,8 @@ fn main() {
                     continue;
                 }
                 let Some(xid) = sessions::window_ancestor(pid, &c.pid_windows()) else { continue };
-                if !phone && c.active_window() == Some(xid) {
+                let fresh = open && opened.get(&e.dest).is_some_and(|t| now_i.duration_since(*t).as_secs() < 120);
+                if !phone && !fresh && c.active_window() == Some(xid) {
                     continue;   // you are in that window; try again next tick
                 }
                 let times = auto_times.entry(e.dest.clone()).or_default();
@@ -1797,8 +1801,9 @@ fn resurrect(wm: Option<&WinMap>, s: &Session, pref: Option<&config::SessionPref
     }
 }
 
-/// The sessions to open because the phone wrote to them while they were
-/// off: the newest session under each such tag, when none under it runs.
+/// The sessions to open because the phone, or a program with an -open.msg
+/// file, wrote to them while they were off: the newest session under each
+/// such tag, when none under it runs.
 /// A tag opens once in two minutes, since a new Claude takes a few seconds
 /// to show as running, and a second glass would resume it twice.
 fn phone_opens<'a>(
@@ -1811,7 +1816,7 @@ fn phone_opens<'a>(
     let mut out = Vec::new();
     for e in logs {
         let Some(path) = e.path.as_deref() else { continue };
-        if !path.starts_with(relay) || !inbox::from_phone(path) {
+        if !(path.starts_with(relay) && inbox::from_phone(path) || inbox::opens(path)) {
             continue;
         }
         if opened.get(&e.dest).is_some_and(|t| now.duration_since(*t).as_secs() < 120) {
@@ -2778,6 +2783,9 @@ mod width_tests {
         // A laptop message to an off session opens nothing.
         let bus = vec![logs[3].clone()];
         assert!(phone_opens(&bus, &sess, &relay, &mut Default::default(), t).is_empty());
+        // kastrup's -open.msg in the bus opens it.
+        let open = vec![msg("pf", "5-kastrup-9-open.msg", &std::path::PathBuf::from("/h/.fleet/bus"))];
+        assert_eq!(ids(phone_opens(&open, &sess, &relay, &mut Default::default(), t)), vec!["new"]);
     }
 
     #[test]

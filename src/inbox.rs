@@ -63,6 +63,13 @@ pub fn from_phone(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-phone.msg"))
 }
 
+/// A message a program sent with a name that ends in -open.msg (kastrup,
+/// for a view with "bus"). Like one from the phone, it opens its session
+/// when the session is off.
+pub fn opens(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-open.msg"))
+}
+
 /// The bus and relay folders and the inbox folders as last read, each
 /// read again only after it changed.
 #[derive(Default)]

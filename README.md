@@ -29,6 +29,8 @@ What keeps you in charge:
   a message from your phone wakes its session without it
 - a message from your phone to a session that is off opens it in deck,
   then hands it the message
+- so does a bus file whose name ends in `-open.msg`, which kastrup writes
+  for a view with `"bus": "<tag>"`
 - gluon reads its own messages as they land, so fleet types nothing into
   its window, where the keys would reach the wrong pane; Enter on a
   message to gluon reopens the file, which gluon's watch sees
