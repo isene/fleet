@@ -842,6 +842,33 @@ fn main() {
                     }
                 }
             }
+            Some("e") if focus == Focus::Inbox => {
+                // A pending message in the editor, with its To line on top:
+                // a new tag there moves it, an empty message deletes it.
+                if let Some(e) = sel_i.checked_sub(items.len()).and_then(|i| logs.get(i)) {
+                    if let Some(path) = e.path.clone() {
+                        let file = std::env::temp_dir().join(format!("fleet-msg-{}.txt", std::process::id()));
+                        let whole = std::fs::read_to_string(&path).unwrap_or_default();
+                        if !whole.is_empty() && std::fs::write(&file, inbox::edit_text(&e.dest, &whole)).is_ok() {
+                            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "scribe".into());
+                            thumb.hide();
+                            Crust::cleanup();
+                            let _ = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+                            Crust::init();
+                            Crust::set_app_identity("fleet");
+                            Crust::clear_screen();
+                            (cols, rows) = Crust::terminal_size();
+                            let edited = std::fs::read_to_string(&file).unwrap_or_default();
+                            let _ = std::fs::remove_file(&file);
+                            let (to, said) = inbox::save_edit(&path, &edited);
+                            flash = match to {
+                                Some(t) if !sess.iter().any(|s| s.tag == t) => format!("{said}, but no session has that tag"),
+                                _ => said,
+                            };
+                        }
+                    }
+                }
+            }
             Some("d") if focus == Focus::Inbox => {
                 // Flag whichever row is under the cursor: an inbox file,
                 // or a pending message below them. `<` then deletes it.
@@ -2474,6 +2501,7 @@ fn help() -> Over {
     t.push_str(&format!("{}flag an idle/off session for deletion\n", key("d")));
     t.push_str(&format!(" {}\n", hdr("INBOX")));
     t.push_str(&format!("{}open a file; wake a msg's session\n", key("o / Enter")));
+    t.push_str(&format!("{}on a msg row: edit it; its To line moves it\n", key("e")));
     t.push_str(&format!("{}flag the item for deletion\n", key("d")));
     t.push_str(&format!("{}on a msg row: clear that message\n", key("<")));
     t.push_str(&format!(" {}\n", hdr("GLOBAL")));
@@ -2527,7 +2555,7 @@ fn draw_footer(cols: u16, rows: u16, focus: Focus,
     } else {
         match focus {
             Focus::Sessions => " q quit · TAB inbox · ↑↓ · Enter jump/resume · + new · m message · p park · k stop · d flag · < purge · c today · v open · / search · ? help".to_string(),
-            Focus::Inbox => " q quit · TAB sessions · ↑↓ · Enter open/wake · d flag file/msg · < delete flagged · M log · / search · ? help".to_string(),
+            Focus::Inbox => " q quit · TAB sessions · ↑↓ · Enter open/wake · e edit msg · d flag file/msg · < delete flagged · M log · / search · ? help".to_string(),
         }
     };
     let right = version_tag(old);

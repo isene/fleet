@@ -231,8 +231,69 @@ fn matching(dir: &Path, glob: &str) -> Vec<(PathBuf, SystemTime)> {
         .collect()
 }
 
+/// What e opens for a pending message: who it goes to, then the message.
+pub fn edit_text(dest: &str, text: &str) -> String {
+    format!("To: {dest}\n\n{}\n", text.trim())
+}
+
+/// A message edited with e, written back: in the mailbox its To line
+/// names, or deleted when nothing is left of it. Returns the new address
+/// (None when nothing was written) and what happened, for the flash line.
+pub fn save_edit(path: &Path, edited: &str) -> (Option<String>, String) {
+    let (head, body) = edited.split_once('\n').unwrap_or((edited, ""));
+    let to = head.strip_prefix("To:").map(|t| t.trim().trim_start_matches('#'))
+        .filter(|t| !t.is_empty() && !t.contains('/') && !t.starts_with('.'));
+    let (Some(to), Some(root), Some(name)) = (to, path.parent().and_then(Path::parent), path.file_name()) else {
+        return (None, "the first line must be To: <tag>, so the message is unchanged".into());
+    };
+    if !path.exists() {
+        return (None, "the message was delivered while you edited it".into());
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return (None, "message deleted".into());
+    }
+    // Written beside the mailboxes and moved in whole, so a hook never
+    // reads half of it; a name with a dot is no mailbox to fleet or the hook.
+    let tmp = root.join(".edit.tmp");
+    let new = root.join(to).join(name);
+    let moved = std::fs::create_dir_all(root.join(to)).is_ok()
+        && std::fs::write(&tmp, format!("{body}\n")).is_ok()
+        && std::fs::rename(&tmp, &new).is_ok();
+    if !moved {
+        return (None, format!("could not write the message to {to}"));
+    }
+    if new != path {
+        let _ = std::fs::remove_file(path);
+    }
+    (Some(to.to_string()), format!("message to {to} saved"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_edited_message_moves_to_the_mailbox_on_its_to_line() {
+        let (_lock, home) = crate::config::test_home("edit-message");
+        let bus = home.join(".fleet/bus");
+        std::fs::create_dir_all(bus.join("pip")).unwrap();
+        let old = bus.join("pip/20261205-a.txt");
+        std::fs::write(&old, "Fix the rail.\n-- CHasm\n").unwrap();
+        let text = super::edit_text("pip", "Fix the rail.\n-- CHasm\n");
+        assert_eq!(text, "To: pip\n\nFix the rail.\n-- CHasm\n");
+        let moved = text.replace("To: pip", "To: #dAI").replace("rail", "rails");
+        assert_eq!(super::save_edit(&old, &moved).0.as_deref(), Some("dAI"));
+        assert!(!old.exists());
+        let new = bus.join("dAI/20261205-a.txt");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "Fix the rails.\n-- CHasm\n");
+        // No To line: nothing changes. An empty message is deleted.
+        assert_eq!(super::save_edit(&new, "Fix it").0, None);
+        assert!(new.exists());
+        assert_eq!(super::save_edit(&new, "To: dAI\n\n  \n").0, None);
+        assert!(!new.exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[test]
     fn a_mailbox_is_read_again_only_after_it_changed() {
         use crate::config::Changed;

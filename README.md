@@ -162,6 +162,9 @@ work on Linux only.
 - `<` on a `msg` row: clear that message. Delivery clears the rest by
   itself, so this is for one nothing will collect: a wrong tag, a
   session that is gone, or something you handled another way
+- `e` on a `msg` row: edit the message in `$EDITOR`. Its first line is
+  `To: <tag>`; a new tag there moves the message to that session, and
+  an empty message is deleted
 - `d` flag for deletion (dark-red row, advances): inbox items, and
   idle/off sessions (transcript, its subagent sidecar and its bookmark,
   so its tag is free for a new session)
