@@ -123,6 +123,8 @@ struct TailInfo {
     eta: String,
     /// The id of the newest tool call, when `last` is 't'.
     call: String,
+    /// When the line that set `last` was written, in seconds since 1970.
+    last_at: u64,
 }
 
 pub struct Cache {
@@ -150,6 +152,8 @@ pub struct Cache {
     projects: crate::config::DirCache<Vec<PathBuf>>,
     /// Each project folder's transcripts, with their times.
     files: crate::config::DirCache<Vec<(PathBuf, SystemTime)>>,
+    /// When each Claude process started: read once for each pid.
+    starts: HashMap<u32, Option<u64>>,
 }
 
 impl Cache {
@@ -169,6 +173,7 @@ impl Cache {
             tags: None,
             projects: Default::default(),
             files: Default::default(),
+            starts: HashMap::new(),
         }
     }
 }
@@ -243,8 +248,18 @@ pub fn scan(cfg: &Config, cache: &mut Cache) -> Vec<Session> {
             if !recent && !tags.contains_key(&id) {
                 continue;
             }
-            let info = cached_tail(cache, &path, mtime);
+            let mut info = cached_tail(cache, &path, mtime);
             let pid = procs.get(&id).copied();
+            // A turn cut off mid-call (Claude or the laptop stopped) ends the
+            // log on a tool call or its result. A Claude started after that
+            // line was resumed and waits at its prompt.
+            if let Some(p) = pid.filter(|_| info.last != 'a' && info.last_at > 0) {
+                let start = *cache.starts.entry(p).or_insert_with(|| crate::procs::started(p));
+                if resumed(info.last_at, start) {
+                    info.last = 'a';
+                    info.turn_open = false;
+                }
+            }
             if hidden(info.headless, tags.contains_key(&id), pid.is_some()) {
                 continue;
             }
@@ -483,6 +498,7 @@ fn read_tail(path: &Path) -> Option<TailInfo> {
                     .map(|a| a.iter().any(|b| b["type"] == "tool_use"))
                     .unwrap_or(false);
                 info.last = if tools { 't' } else { 'a' };
+                info.last_at = v["timestamp"].as_str().and_then(crate::rollup::iso_to_epoch).unwrap_or(0);
                 if let Some(id) = msg["content"].as_array()
                     .and_then(|a| a.iter().rev().find(|b| b["type"] == "tool_use"))
                     .and_then(|b| b["id"].as_str())
@@ -559,6 +575,7 @@ fn read_tail(path: &Path) -> Option<TailInfo> {
         } else if typ == "user" {
             if info.last == '\0' {
                 info.last = 'u';
+                info.last_at = v["timestamp"].as_str().and_then(crate::rollup::iso_to_epoch).unwrap_or(0);
             }
             if info.prompt.is_empty() {
                 if let Some(p) = user_text(&v["message"]["content"]) {
@@ -574,6 +591,12 @@ fn read_tail(path: &Path) -> Option<TailInfo> {
     }
     info.headless = saw_sdk && !saw_cli;
     Some(info)
+}
+
+/// Whether a Claude that started at `start` came after the log's last line,
+/// written at `last_at`: then it was resumed, and no turn runs.
+fn resumed(last_at: u64, start: Option<u64>) -> bool {
+    start.is_some_and(|s| s > last_at)
 }
 
 /// The lines a local command leaves in the transcript: the note to the
@@ -974,6 +997,22 @@ mod tests {
         let info = read_tail(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         info.last == 'a' && !info.turn_open
+    }
+
+    #[test]
+    fn a_claude_started_after_a_cut_off_turn_waits_at_its_prompt() {
+        let tool = r#"{"type":"assistant","timestamp":"2026-12-10T21:52:17.304Z","message":{"model":"claude-opus-5-5","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}"#;
+        let result = r#"{"type":"user","timestamp":"2026-12-10T21:58:22.000Z","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#;
+        let path = std::env::temp_dir().join(format!("fleet-test-{}-cut.jsonl", std::process::id()));
+        std::fs::write(&path, [PROMPT, tool, result].join("\n")).unwrap();
+        let info = read_tail(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(info.last, 'u');
+        let at = crate::rollup::iso_to_epoch("2026-12-10T21:58:22Z").unwrap();
+        assert_eq!(info.last_at, at);
+        assert!(resumed(info.last_at, Some(at + 34)), "started after the result: resumed");
+        assert!(!resumed(info.last_at, Some(at - 3600)), "started before: the turn runs");
+        assert!(!resumed(info.last_at, None));
     }
 
     #[test]

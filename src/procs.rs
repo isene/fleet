@@ -12,6 +12,17 @@ mod os {
             .unwrap_or_default()
     }
 
+    /// When the process started, in seconds since 1970: field 22 of its
+    /// stat, counted after the ")" that ends its name, plus the boot time.
+    pub fn started(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+        let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+        let boot: u64 = std::fs::read_to_string("/proc/stat").ok()?
+            .lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+        Some(boot + ticks / hz)
+    }
+
     /// One stat, so the list can drop a session that has gone.
     pub fn alive(pid: u32) -> bool {
         Path::new(&format!("/proc/{}", pid)).exists()
@@ -199,6 +210,10 @@ mod os {
         false
     }
 
+    pub fn started(_pid: u32) -> Option<u64> {
+        None
+    }
+
     pub fn under_deck(pid: u32) -> bool {
         ppid(pid).is_some_and(|p| name(p) == "deck")
     }
@@ -211,7 +226,7 @@ mod os {
     }
 }
 
-pub use os::{alive, children, claude_pids, cwd, ppid, under_deck, wakes_itself};
+pub use os::{alive, children, claude_pids, cwd, ppid, started, under_deck, wakes_itself};
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
@@ -226,6 +241,16 @@ mod tests {
             }
             c
         }).expect("the sleep never started")
+    }
+
+    #[test]
+    fn a_process_started_now_says_so() {
+        let mut c = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let at = super::started(c.id());
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(at.is_some_and(|t| t + 2 >= now && t <= now + 2), "started {:?}, now {}", at, now);
     }
 
     #[test]
