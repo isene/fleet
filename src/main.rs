@@ -1416,7 +1416,12 @@ fn build_rates(path: &str) -> Option<(String, serde_json::Value)> {
         out += &style::fg(&format!("{}%", p), rate_color(p));
     }
     if let Some(p) = week {
-        out += &g("/");
+        // The slash parts the 5-hour number from the weekly one, so it
+        // goes only between the two. Before the first use in a 5-hour
+        // window the usage file has no 5-hour number.
+        if sess.is_some() {
+            out += &g("/");
+        }
         out += &style::fg(&format!("{}%", p), rate_color(p));
     }
     if let Some(p) = fable {
@@ -2627,6 +2632,22 @@ mod paint_tests {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+
+    #[test]
+    fn the_slash_goes_only_between_two_numbers() {
+        let dir = std::env::temp_dir().join(format!("fleet-rates-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("usage.json");
+        let shown = |json: &str| {
+            std::fs::write(&f, json).unwrap();
+            crust::strip_ansi(&build_rates(f.to_str().unwrap()).unwrap().0)
+        };
+        let week = r#"{"kind":"weekly_all","percent":82}"#;
+        assert_eq!(shown(&format!(r#"{{"limits":[{week}]}}"#)), "[82%]");
+        let both = format!(r#"{{"limits":[{{"kind":"session","percent":4}},{week}]}}"#);
+        assert_eq!(shown(&both), "[4%/82%]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
