@@ -189,6 +189,10 @@ def main():
             if not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d)):
+                if name.startswith("."):
+                    # Syncthing's temp file (.syncthing.<name>.tmp): taking it
+                    # made Syncthing fetch the message again, so it came twice.
+                    continue
                 path = os.path.join(d, name)
                 phone = root == ROOTS[1]
                 try:
