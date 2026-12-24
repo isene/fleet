@@ -37,11 +37,14 @@ session list, as fleet wrote it to sessions.json: {"stamp", "t",
 then says {"stamp": STAMP} alone. The phone asks only while its screen
 shows the list. Each session in it carries "answer", the start of its
 last answer without colours, and a new answer counts as a change.
-The answer also says whether the laptop is online, from this host's
-Syncthing: "laptop": {"up": true}, {"up": false, "seen": UNIX} or
-{"up": null} when Syncthing here does not answer. "queue" lists the
+The answer also says whether the laptop is online, from the ferry relay
+on this host (~/.ferry/devices): "laptop": {"up": true}, {"up": false,
+"seen": UNIX} or {"up": null} when that file is missing. "queue" lists the
 phone's messages still on this host, each {"tag", "name", "t", "on"},
 where "on" is "laptop" once the laptop has the file and "server" before.
+ferry hands a file on in about a second, so a message counts as on the
+laptop three seconds after it was written while the laptop is up, or when
+the laptop was last seen three seconds or more after it was written.
 The laptop's bus hook deletes a message as it hands it to the session,
 so a name that leaves the queue was picked up. A change in either ends
 the wait, so STAMP is an opaque number, not a file time.
@@ -52,11 +55,12 @@ with its terminal colours. {"tag", "t", "text"}, or 404 when none is kept.
 "?earlier=TAG" answers the same way with answer-<tag>.log: the session's
 ten answers before that, newest first, each below a dim line with its time.
 
-Transport: ~/fleet-relay/ is a small dedicated Syncthing folder shared
-with the laptop (as ~/.fleet/relay), so a written file lands in seconds.
-The user's other synced folders stay receive-encrypted on this host;
-only bus messages, which pass through this server in plaintext anyway,
-and each session's last answer live here unencrypted.
+Transport: ~/fleet-relay/ is a ferry folder shared with the laptop (as
+~/.fleet/relay), so a written file lands in seconds. ferry on this host
+has the keys of this folder and the news folder only; the user's other
+folders stay sealed here. Only bus messages, which pass through this
+server in plaintext anyway, and each session's last answer live here
+unencrypted.
 On the laptop fleet wakes the target session for a message from here,
 and the fleet-bus hook injects it on that session's next prompt. Replies travel the same road in
 reverse: sessions write to the bus folder's phone/, this server serves them.
@@ -72,14 +76,13 @@ import zlib
 import re
 import socket
 import urllib.parse
-import urllib.request
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 BUS = Path.home() / "fleet-relay"
-ST_CONFIG = Path.home() / ".local/state/syncthing/config.xml"
-ST_ADDRESS = "http://127.0.0.1:8384"
+DEVICES = Path.home() / ".ferry/devices"
+HANDOFF = 3  # seconds ferry takes to hand a file to an online laptop
 BIND = ("127.0.0.1", 8765)
 MAX_TEXT = 4000
 DONE_WAIT_MAX = 80
@@ -165,7 +168,6 @@ def message_session(tag, text):
     d.mkdir(parents=True, exist_ok=True)
     path = d / "{}-phone.msg".format(int(time.time()))
     path.write_text(text + "\n\n/phone\n", encoding="utf-8")
-    poke_syncthing()
     return ("Delivered to '{}'. It syncs to the laptop in seconds, and "
             "fleet wakes that session with it.".format(tag)), "{}/{}".format(tag, path.name)
 
@@ -186,78 +188,36 @@ def drop_item(tag, num, text):
     d = BUS / ".drop"
     d.mkdir(parents=True, exist_ok=True)
     (d / "{}.{}".format(tag, num)).write_text((text or "").strip()[:MAX_TEXT], encoding="utf-8")
-    poke_syncthing()
     return "Dropped {} from '{}'. The laptop takes it off in seconds.".format(num, tag)
-
-
-def st(path, method="GET"):
-    """One call to this host's Syncthing REST API: the answer as JSON ({}
-    when empty), or None when Syncthing does not answer or says no."""
-    try:
-        m = re.search(r"<apikey>([^<]+)</apikey>", ST_CONFIG.read_text(encoding="utf-8"))
-        req = urllib.request.Request(ST_ADDRESS + path, method=method, headers={"X-API-Key": m.group(1)})
-        body = urllib.request.urlopen(req, timeout=5).read()
-        return json.loads(body) if body.strip() else {}
-    except Exception:
-        return None
-
-
-def poke_syncthing():
-    """Tell the local Syncthing to index the relay now.
-
-    The folder watcher missed files written here (messages sat until the
-    hourly rescan, which is not "in seconds"), so the write is followed
-    by an explicit scan of that one folder. Best effort: a failure only
-    means the message waits for the next rescan, as before.
-    """
-    st("/rest/db/scan?folder=fleet-relay", "POST")
-
-
-LAPTOP = []  # the laptop's Syncthing device id, once found
-
-
-def laptop_id():
-    """The other device that shares the relay folder: the laptop."""
-    if not LAPTOP:
-        me = (st("/rest/system/status") or {}).get("myID")
-        folder = st("/rest/config/folders/fleet-relay") or {}
-        others = [d.get("deviceID") for d in folder.get("devices", []) if d.get("deviceID") != me]
-        if me and others:
-            LAPTOP.append(others[0])
-    return LAPTOP[0] if LAPTOP else None
-
-
-def unix(stamp):
-    """Syncthing's time, such as 2026-11-09T19:01:11+01:00, in unix seconds.
-    Python 3.8 reads no fraction of a second and no Z."""
-    from datetime import datetime
-    try:
-        return int(datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00")).timestamp())
-    except (TypeError, ValueError):
-        return 0
 
 
 def link():
     """Whether the laptop is online, and where each message from the phone
     is. A message whose name is gone was picked up by its session."""
-    dev = laptop_id()
-    conns = st("/rest/system/connections") if dev else None
-    if conns is None:
-        laptop = {"up": None}
-    elif (conns.get("connections") or {}).get(dev, {}).get("connected"):
-        laptop = {"up": True}
-    else:
-        seen = (st("/rest/stats/device") or {}).get(dev, {}).get("lastSeen", "")
-        laptop = {"up": False, "seen": unix(seen)}
+    try:
+        lines = DEVICES.read_text(encoding="utf-8").splitlines()
+        laptop = {"up": False, "seen": 0}
+    except OSError:
+        lines, laptop = [], {"up": None}
+    for ln in lines:
+        w = ln.split()
+        if w and w[0] == "laptop":
+            if w[1:2] == ["up"]:
+                laptop = {"up": True}
+            elif len(w) == 3 and w[2].isdigit():
+                laptop = {"up": False, "seen": int(w[2])}
+    now = time.time()
     queue = []
     for f in sorted(BUS.glob("*/*.msg")):
         tag = f.parent.name
         if tag == "phone" or not TAG.fullmatch(tag):
             continue
-        name = "{}/{}".format(tag, f.name)
-        info = st("/rest/db/file?folder=fleet-relay&file=" + urllib.parse.quote(name)) if dev else None
-        have = any(a.get("id") == dev for a in (info or {}).get("availability") or [])
-        queue.append({"tag": tag, "name": name, "t": mtime(f) // 10**9, "on": "laptop" if have else "server"})
+        t = mtime(f) // 10**9
+        if laptop["up"]:
+            have = now - t >= HANDOFF
+        else:
+            have = laptop.get("seen", 0) - t >= HANDOFF
+        queue.append({"tag": tag, "name": "{}/{}".format(tag, f.name), "t": t, "on": "laptop" if have else "server"})
     return {"laptop": laptop, "queue": queue}
 
 
@@ -349,7 +309,7 @@ def mtime(path):
 
 def done(since, wait, phone=None):
     """The turns finished after `since`, waiting up to `wait` seconds for
-    one. Syncthing renames each file into place, which changes the
+    one. ferry renames each file into place, which changes the
     folder's time, so a waiting request reads the files only after that
     changed: one stat every two seconds meanwhile, two with `phone`. Then
     a count of the messages for the phone that differs from `phone` ends
@@ -393,9 +353,9 @@ def sessions(stamp, wait):
     """The laptop's session list, each with the start of its last answer,
     once the list, an answer, the laptop's link or a message's place
     changed after `stamp`, waiting up to `wait` seconds for that.
-    Syncthing renames each file into place, so one stat of the folder
-    every two seconds tells when to look again; the link costs one call
-    to Syncthing here each time, and one more per message on its way."""
+    ferry renames each file into place, so one stat of the folder every
+    two seconds tells when to look again; the link costs one read of the
+    ferry devices file each time."""
     f = BUS / "sessions.json"
     end = time.time() + min(max(wait, 0), DONE_WAIT_MAX)
     seen = None

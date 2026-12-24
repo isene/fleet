@@ -299,8 +299,8 @@ each. A prompt or an answer that changes nothing touches no file.
 
 ### Finished turns, on the phone
 
-With a relay folder (`~/.fleet/relay`, a Syncthing folder shared with the
-host that runs `server/fleet-mcp.py`), the same hook writes
+With a relay folder (`~/.fleet/relay`, a [ferry](https://github.com/isene/ferry)
+folder shared with the host that runs `server/fleet-mcp.py`), the same hook writes
 `done-<tag>.json` there (the tag as the bookmark has it now, so a renamed
 session answers under its new name) at the end of every answer: the session's tag,
 the time, the answer's first line, and its kind. Beside it goes
@@ -356,8 +356,8 @@ with a Yes and a No for each open item and an Earlier button for the
 log, and a long press sends that
 session a message.
 
-The same answer says whether the laptop is online, as Syncthing on the
-relay host sees it (`laptop`), and where each message from the phone
+The same answer says whether the laptop is online, as the ferry relay on
+that host sees it (`laptop`), and where each message from the phone
 is (`queue`): still on the server, or on the laptop. The bus hook
 deletes a message as it hands it to the session, so one that leaves the
 queue was picked up. The phone shows that under the session.

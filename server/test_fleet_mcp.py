@@ -2,6 +2,8 @@
 import importlib.util
 import subprocess
 
+import os
+import time
 import pytest
 from pathlib import Path
 
@@ -17,15 +19,13 @@ def no_checkup_log(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_syncthing(monkeypatch):
-    """Nor may this machine's own Syncthing."""
-    monkeypatch.setattr(fm, "st", lambda path, method="GET": None)
-    monkeypatch.setattr(fm, "LAPTOP", [])
+def no_ferry(tmp_path, monkeypatch):
+    """Nor may this machine's own ferry devices file."""
+    monkeypatch.setattr(fm, "DEVICES", tmp_path / "no-devices")
 
 
 def test_a_tag_keeps_its_case(tmp_path, monkeypatch):
     monkeypatch.setattr(fm, "BUS", tmp_path)
-    monkeypatch.setattr(fm, "poke_syncthing", lambda: None)
     said, name = fm.message_session("#DI", "hello")
     assert said.startswith("Delivered to 'DI'")
     assert ["{}/{}".format(f.parent.name, f.name) for f in tmp_path.glob("*/*.msg")] == [name]
@@ -34,7 +34,6 @@ def test_a_tag_keeps_its_case(tmp_path, monkeypatch):
 
 def test_a_drop_is_a_file_no_session_reads(tmp_path, monkeypatch):
     monkeypatch.setattr(fm, "BUS", tmp_path)
-    monkeypatch.setattr(fm, "poke_syncthing", lambda: None)
     assert fm.drop_item("fw-kimi", 3, " Restart kastrup? ").startswith("Dropped 3 from 'fw-kimi'")
     assert (tmp_path / ".drop/fw-kimi.3").read_text() == "Restart kastrup?"
     assert fm.drop_item("fw kimi", 3, "x").startswith("Invalid tag")
@@ -146,24 +145,11 @@ def test_a_stopped_checkup_rings_once_and_its_return_too(tmp_path, monkeypatch):
 
 def test_the_list_says_where_each_message_is(tmp_path, monkeypatch):
     """The phone tells "laptop offline" from "on the laptop, not yet read"
-    from "picked up" by what this host's Syncthing knows."""
+    from "picked up" by what the ferry relay here says about the laptop."""
     monkeypatch.setattr(fm, "BUS", tmp_path)
-    monkeypatch.setattr(fm, "poke_syncthing", lambda: None)
-    net = {"up": False, "have": False}
-
-    def st(path, method="GET"):
-        if path == "/rest/system/status":
-            return {"myID": "SERVER"}
-        if path == "/rest/config/folders/fleet-relay":
-            return {"devices": [{"deviceID": "SERVER"}, {"deviceID": "LAPTOP"}]}
-        if path == "/rest/system/connections":
-            return {"connections": {"LAPTOP": {"connected": net["up"]}}}
-        if path == "/rest/stats/device":
-            return {"LAPTOP": {"lastSeen": "2026-11-09T19:01:11.123456789+01:00"}}
-        if path.startswith("/rest/db/file?folder=fleet-relay&file=ci/"):
-            return {"availability": [{"id": "LAPTOP"}]} if net["have"] else None
-        return None
-    monkeypatch.setattr(fm, "st", st)
+    devices = tmp_path / "devices"
+    monkeypatch.setattr(fm, "DEVICES", devices)
+    devices.write_text("laptop down 1794247271\nphone up\n")
     reply = fm.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "message_session", "arguments": {"tag": "ci", "text": "3 yes"}}})
     name = reply["result"]["_meta"]["name"]
@@ -171,8 +157,10 @@ def test_the_list_says_where_each_message_is(tmp_path, monkeypatch):
     away = fm.sessions(-1, 0)
     assert away["laptop"] == {"up": False, "seen": 1794247271}
     assert [(q["name"], q["on"]) for q in away["queue"]] == [(name, "server")]
-    # It wakes and takes the file: the wait ends, with the new place.
-    net.update(up=True, have=True)
+    # It wakes, and ferry hands the file on: the wait ends, with the new place.
+    devices.write_text("laptop up\nphone up\n")
+    t = time.time() - 10
+    os.utime(tmp_path / name, (t, t))
     there = fm.sessions(away["stamp"], 0)
     assert there["laptop"] == {"up": True} and there["queue"][0]["on"] == "laptop"
     # The bus hook hands it to the session and deletes it.
@@ -180,3 +168,6 @@ def test_the_list_says_where_each_message_is(tmp_path, monkeypatch):
     read = fm.sessions(there["stamp"], 0)
     assert read["queue"] == [] and read["stamp"] != there["stamp"]
     assert fm.sessions(read["stamp"], 0) == {"stamp": read["stamp"]}
+    # No ferry here at all: the link is unknown.
+    devices.unlink()
+    assert fm.link()["laptop"] == {"up": None}
