@@ -38,7 +38,8 @@ then says {"stamp": STAMP} alone. The phone asks only while its screen
 shows the list. Each session in it carries "answer", the start of its
 last answer without colours, and a new answer counts as a change.
 The answer also says whether the laptop is online, from the ferry relay
-on this host (~/.ferry/devices): "laptop": {"up": true}, {"up": false,
+on this host (~/.ferry/devices), where any device but the phone and the
+server counts as the laptop: "laptop": {"up": true}, {"up": false,
 "seen": UNIX} or {"up": null} when that file is missing. "queue" lists the
 phone's messages still on this host, each {"tag", "name", "t", "on"},
 where "on" is "laptop" once the laptop has the file and "server" before.
@@ -199,13 +200,15 @@ def link():
         laptop = {"up": False, "seen": 0}
     except OSError:
         lines, laptop = [], {"up": None}
+    # Any computer counts: the laptop, or Brix OS as device "brix".
     for ln in lines:
         w = ln.split()
-        if w and w[0] == "laptop":
-            if w[1:2] == ["up"]:
-                laptop = {"up": True}
-            elif len(w) == 3 and w[2].isdigit():
-                laptop = {"up": False, "seen": int(w[2])}
+        if not w or w[0] in ("phone", "server") or laptop["up"]:
+            continue
+        if w[1:2] == ["up"]:
+            laptop = {"up": True}
+        elif len(w) == 3 and w[2].isdigit():
+            laptop = {"up": False, "seen": max(int(w[2]), laptop.get("seen", 0))}
     now = time.time()
     queue = []
     for f in sorted(BUS.glob("*/*.msg")):

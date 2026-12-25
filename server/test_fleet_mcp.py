@@ -168,6 +168,11 @@ def test_the_list_says_where_each_message_is(tmp_path, monkeypatch):
     read = fm.sessions(there["stamp"], 0)
     assert read["queue"] == [] and read["stamp"] != there["stamp"]
     assert fm.sessions(read["stamp"], 0) == {"stamp": read["stamp"]}
+    # Brix OS is a computer too: the laptop asleep, brix up, counts as up.
+    devices.write_text("brix up\nlaptop down 1794247271\nphone up\nserver up\n")
+    assert fm.link()["laptop"] == {"up": True}
+    devices.write_text("brix down 1794247300\nlaptop down 1794247271\nphone up\nserver up\n")
+    assert fm.link()["laptop"] == {"up": False, "seen": 1794247300}
     # No ferry here at all: the link is unknown.
     devices.unlink()
     assert fm.link()["laptop"] == {"up": None}
