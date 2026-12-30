@@ -740,20 +740,23 @@ fn hidden(headless: bool, tagged: bool, running: bool) -> bool {
 fn claude_procs() -> HashMap<String, u32> {
     let mut out = HashMap::new();
     for (pid, args) in crate::procs::claude_pids() {
-        let mut resumed = false;
-        for w in args.windows(2) {
-            if w[0] == "--resume" {
-                out.insert(w[1].clone(), pid);
-                resumed = true;
-            }
-        }
-        if !resumed {
-            if let Some(id) = newest_transcript_for(pid) {
-                out.entry(id).or_insert(pid);
-            }
+        if let Some(id) = named_session(&args) {
+            out.insert(id.to_string(), pid);
+        } else if let Some(id) = newest_transcript_for(pid) {
+            out.entry(id).or_insert(pid);
         }
     }
     out
+}
+
+/// The session a claude command line names: `--resume <uuid>`, or
+/// `--session-id <uuid>` (deck starts a new session that way, before
+/// any transcript exists).
+fn named_session(args: &[String]) -> Option<&str> {
+    args.windows(2)
+        .rev()
+        .find(|w| matches!(w[0].as_str(), "--resume" | "--session-id"))
+        .map(|w| w[1].as_str())
 }
 
 /// The newest transcript in the project directory of a claude process.
@@ -1097,5 +1100,13 @@ mod tests {
         assert!(!w(Idle, true, "13:55", 7 * 3600), "a left-over");
         assert!(!w(Working, true, "13:55", 60));
         assert!(!w(Parked, true, "13:55", 60));
+    }
+
+    #[test]
+    fn a_session_is_named_by_resume_or_session_id() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(named_session(&args("claude --resume abc")), Some("abc"));
+        assert_eq!(named_session(&args("claude -p --session-id def --verbose")), Some("def"));
+        assert_eq!(named_session(&args("claude -c")), None);
     }
 }
