@@ -1,7 +1,7 @@
 //! Finished turns, for the phone.
 //!
 //! At the end of each answer the hook writes the session's latest turn to
-//! ~/.fleet/relay/done-<tag>.json. Syncthing carries the relay folder to
+//! ~/.fleet/relay/done-<tag>.json. ferry carries the relay folder to
 //! the fleet server, and the server hands the file to the phone's fleet
 //! app, which rings for every finished turn or only for work that had an
 //! ETA, as its two switches say.

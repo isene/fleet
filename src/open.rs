@@ -399,7 +399,7 @@ pub fn phone_drops(sess: &[crate::sessions::Session], seen: &mut Option<SystemTi
     }
 }
 
-/// Read and remove the drop files in `d`. Syncthing's own temp files
+/// Read and remove the drop files in `d`. ferry's own temp files
 /// start with a dot and are left to it.
 fn take_drops(d: &Path) -> Vec<(String, u32, String)> {
     let mut out = Vec::new();
@@ -663,10 +663,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("fw-kimi.2"), "restart\n").unwrap();
-        std::fs::write(d.join(".syncthing.ci.3.tmp"), "half").unwrap();
+        std::fs::write(d.join(".ferry-tmp-3"), "half").unwrap();
         assert_eq!(take_drops(&d), vec![("fw-kimi".to_string(), 2, "restart".to_string())]);
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|f| f.file_name()).collect();
-        assert_eq!(left, vec![".syncthing.ci.3.tmp"], "Syncthing's file is its own");
+        assert_eq!(left, vec![".ferry-tmp-3"], "ferry's file is its own");
         let _ = std::fs::remove_dir_all(&d);
     }
 

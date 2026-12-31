@@ -190,8 +190,8 @@ def main():
                 continue
             for name in sorted(os.listdir(d)):
                 if name.startswith("."):
-                    # Syncthing's temp file (.syncthing.<name>.tmp): taking it
-                    # made Syncthing fetch the message again, so it came twice.
+                    # A sync tool's temp file (ferry's .ferry-tmp-<tag>): taking
+                    # one made the message come twice (Syncthing, 11 Dec 2026).
                     continue
                 path = os.path.join(d, name)
                 phone = root == ROOTS[1]

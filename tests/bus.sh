@@ -60,10 +60,10 @@ said "Done.\\n\\n3. Your move: \`! $T/ok.sh\` uploads."
 check relay "! $T/ok.sh" "pages up in $T"
 said "\`! $T/bad.sh\` is not a move."
 check relay "! $T/bad.sh" 'REFUSED'
-# Syncthing's hidden temp file is not a message: taking it made Syncthing
-# fetch the file again, and the message came twice (11 Dec 2026)
-printf 'twice\n' > "$HOME/.fleet/relay/$S/.syncthing.m.tmp"
+# A sync tool's hidden temp file is not a message: taking one made the
+# message come twice (Syncthing, 11 Dec 2026). ferry's is .ferry-tmp-<tag>.
+printf 'twice\n' > "$HOME/.fleet/relay/$S/.ferry-tmp-m"
 out=$(hook UserPromptSubmit)
-[[ $out != *twice* ]] && [ -e "$HOME/.fleet/relay/$S/.syncthing.m.tmp" ] || { echo "wrong: a temp file was taken: $out"; wrong=1; }
+[[ $out != *twice* ]] && [ -e "$HOME/.fleet/relay/$S/.ferry-tmp-m" ] || { echo "wrong: a temp file was taken: $out"; wrong=1; }
 [ $wrong = 0 ] && echo "all cases right"
 exit $wrong

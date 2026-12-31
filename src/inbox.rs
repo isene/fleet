@@ -91,7 +91,7 @@ pub fn pending_in(cache: &mut Cache, changed: &crate::config::Changed) -> Vec<Lo
         let dirs = cache.roots.get(&root, changed, crate::config::subdirs).clone();
         for d in dirs {
             let dest = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            // Skip Syncthing's own marker dir (.stfolder) and any dotdir.
+            // Skip any dotdir (an old .stfolder from Syncthing, say).
             if dest.starts_with('.') {
                 continue;
             }
