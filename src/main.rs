@@ -286,9 +286,10 @@ fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let known: Vec<&str> = addrs.iter().map(String::as_str).collect();
         for l in inbox::pending() {
             let from = if l.from.is_empty() { "?".to_string() } else { l.from.clone() };
-            let mark = if from == "?" || addrs.contains(&from) { "" } else { "?" };
+            let mark = sender_mark(&from, &known);
             println!("msg   #{}{} → #{}  {:>6}  {}", from, mark, l.dest,
                      fmt_age(now.saturating_sub(l.ts)), l.text);
         }
@@ -1519,6 +1520,12 @@ fn draw_sessions(cols: u16, y: u16, h: u16, sess: &[Session], focused: bool,
     paint(&mut pane, out.trim_end_matches('\n'));
 }
 
+/// "?" after a sender that no reply can reach: neither a bookmarked
+/// session's tag nor the phone, whose answers go through ~/.fleet/relay/phone/.
+fn sender_mark(from: &str, addrs: &[&str]) -> &'static str {
+    if from == "?" || from == "phone" || addrs.contains(&from) { "" } else { "?" }
+}
+
 fn draw_inbox(cols: u16, y: u16, h: u16, items: &[inbox::Item],
               focused: bool, sel: usize, marked: &[std::path::PathBuf],
               logs: &[inbox::LogEntry], addrs: &[&str]) {
@@ -1539,8 +1546,7 @@ fn draw_inbox(cols: u16, y: u16, h: u16, items: &[inbox::Item],
             // directory the receiving hook never reads. #rust signing
             // itself "fe2o3" is how this showed up.
             let from = if e.from.is_empty() { "?".to_string() } else { e.from.clone() };
-            let known = addrs.iter().any(|a| *a == from);
-            let mark = if from == "?" || known { "" } else { "?" };
+            let mark = sender_mark(&from, addrs);
             format!("#{}{} → #{}", from, mark, e.dest)
         })
         .collect();
@@ -2801,6 +2807,14 @@ mod width_tests {
                 .collect(),
             eta: String::new(), ask: None,
         }
+    }
+
+    #[test]
+    fn the_phone_is_a_sender_a_reply_can_reach() {
+        assert_eq!(sender_mark("phone", &["fe2o3"]), "");
+        assert_eq!(sender_mark("fe2o3", &["fe2o3"]), "");
+        assert_eq!(sender_mark("rust", &["fe2o3"]), "?");
+        assert_eq!(sender_mark("?", &[]), "");
     }
 
     #[test]
