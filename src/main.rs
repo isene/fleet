@@ -475,7 +475,7 @@ fn main() {
             }
             let Some((allow, call)) = dialog_answer(&e.text) else { return true };
             let _ = std::fs::remove_file(path);
-            let s = sess.iter().find(|s| s.tag == e.dest);
+            let s = sess.iter().find(|s| s.tag.eq_ignore_ascii_case(&e.dest));
             let waits = s.is_some_and(|s| s.ask.as_ref().is_some_and(|(c, _)| !c.is_empty() && c == call));
             // gluon's own sessions read keys in whatever pane has them.
             let pid = s.and_then(|s| s.pid).filter(|p| waits && !procs::wakes_itself(*p));
@@ -547,7 +547,7 @@ fn main() {
                 if !(phone || open || cfg.autowake.contains(&e.dest)) || auto_woken.contains(path) {
                     continue;
                 }
-                let Some(s) = sess.iter().find(|s| s.tag == e.dest) else { continue };
+                let Some(s) = sess.iter().find(|s| s.tag.eq_ignore_ascii_case(&e.dest)) else { continue };
                 let (Some(pid), Some(c)) = (s.pid, wm.as_ref()) else { continue };
                 if !s.at_prompt || matches!(s.state, State::Working | State::Capped) {
                     continue;
@@ -1854,7 +1854,7 @@ fn phone_opens<'a>(
         if opened.get(&e.dest).is_some_and(|t| now.duration_since(*t).as_secs() < 120) {
             continue;
         }
-        let mine = || sess.iter().filter(|s| s.tag == e.dest);
+        let mine = || sess.iter().filter(|s| s.tag.eq_ignore_ascii_case(&e.dest));
         if mine().any(|s| s.pid.is_some()) {
             continue;
         }
@@ -2835,6 +2835,10 @@ mod width_tests {
         // kastrup's -open.msg in the bus opens it.
         let open = vec![msg("pf", "5-kastrup-9-open.msg", &std::path::PathBuf::from("/h/.fleet/bus"))];
         assert_eq!(ids(phone_opens(&open, &sess, &relay, &mut Default::default(), t)), vec!["new"]);
+        // A folder named by the tag in another case: the phone wrote relay/brix
+        // for the session tagged "Brix" (1 Jan 2027).
+        let lower = vec![msg("PF", "6-phone.msg", &relay)];
+        assert_eq!(ids(phone_opens(&lower, &sess, &relay, &mut Default::default(), t)), vec!["new"]);
     }
 
     #[test]

@@ -65,5 +65,12 @@ check relay "! $T/bad.sh" 'REFUSED'
 printf 'twice\n' > "$HOME/.fleet/relay/$S/.ferry-tmp-m"
 out=$(hook UserPromptSubmit)
 [[ $out != *twice* ]] && [ -e "$HOME/.fleet/relay/$S/.ferry-tmp-m" ] || { echo "wrong: a temp file was taken: $out"; wrong=1; }
+# A folder named by the tag in another case is read too: the phone wrote
+# relay/brix for the session tagged "Brix" (1 Jan 2027).
+mkdir -p "$HOME/.cc-sessions" "$HOME/.fleet/relay/brix"
+printf '{"sessions":{"%s":{"tags":["Brix"]}}}' "$S" > "$HOME/.cc-sessions/bookmarks.json"
+printf 'lower case\n' > "$HOME/.fleet/relay/brix/m"
+out=$(hook UserPromptSubmit)
+[[ $out == *"lower case"* ]] && [ ! -e "$HOME/.fleet/relay/brix/m" ] || { echo "wrong: relay/brix was not read: $out"; wrong=1; }
 [ $wrong = 0 ] && echo "all cases right"
 exit $wrong

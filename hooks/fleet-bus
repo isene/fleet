@@ -183,10 +183,18 @@ def main():
     if stop and data.get("stop_hook_active"):
         return  # one delivery per turn; the rest waits for a prompt
     msgs = []
+    want = {a.lower(): a for a in addrs(sid)}
     for root in ROOTS:
-        for addr in sorted(addrs(sid)):
-            d = os.path.join(root, addr)
-            if not os.path.isdir(d):
+        try:
+            folders = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in folders:
+            # A tag's folder in any case: the phone sent "brix" to the session
+            # tagged "Brix", and three messages waited unread (1 Jan 2027).
+            addr = want.get(name.lower())
+            d = os.path.join(root, name)
+            if name.startswith(".") or not addr or not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d)):
                 if name.startswith("."):
