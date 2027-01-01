@@ -152,7 +152,17 @@ fn mailbox(dir: &Path, dest: &str) -> Vec<LogEntry> {
 /// mailbox for a file closed after writing, so this asks it to read them.
 pub fn nudge(tag: &str) -> usize {
     let home = crate::config::home();
-    [".fleet/bus", ".fleet/relay"].iter().map(|r| nudge_in(&home.join(r).join(tag))).sum()
+    [".fleet/bus", ".fleet/relay"].iter().map(|r| nudge_tag(&home.join(r), tag)).sum()
+}
+
+/// Nudge every folder under `root` named `tag` in any case: the phone
+/// wrote relay/brix for the session tagged "Brix" (1 Jan 2027).
+fn nudge_tag(root: &Path, tag: &str) -> usize {
+    let Ok(dirs) = std::fs::read_dir(root) else { return 0 };
+    dirs.flatten()
+        .filter(|d| d.file_name().to_string_lossy().eq_ignore_ascii_case(tag))
+        .map(|d| nudge_in(&d.path()))
+        .sum()
 }
 
 fn nudge_in(dir: &Path) -> usize {
@@ -308,6 +318,18 @@ mod tests {
         assert_eq!(super::pending_in(&mut cache, &Changed(Some(Default::default()))).len(), 1);
         assert_eq!(super::pending_in(&mut cache, &Changed(Some([bus.clone()].into()))).len(), 2);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_nudge_finds_the_folder_of_its_tag_in_any_case() {
+        let root = std::env::temp_dir().join(format!("fleet-nudge-case-{}", std::process::id()));
+        for d in ["brix", "other"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("m"), "hi").unwrap();
+        }
+        let n = super::nudge_tag(&root, "Brix");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

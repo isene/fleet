@@ -568,7 +568,8 @@ fn main() {
                     times.push(now_i);
                 }
                 auto_woken.insert(path.clone());
-                wake = Some((e.dest.clone(), now_i, now_i + std::time::Duration::from_secs(30)));
+                // The session's own tag: the folder may spell it in another case.
+                wake = Some((s.tag.clone(), now_i, now_i + std::time::Duration::from_secs(30)));
                 break;
             }
         }
